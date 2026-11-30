@@ -17,7 +17,7 @@ vi.mock('./platforms/newApiShield.js', () => ({
   isShieldCooldownActive: () => false,
 }));
 
-import { fetchModelPricingCatalog } from './modelPricingService.js';
+import { fetchModelPricingCatalog, getCachedModelRoutingReferenceCost, invalidateModelPricingCache } from './modelPricingService.js';
 
 function jsonResponse(body: unknown): Response {
   return new Response(JSON.stringify(body), {
@@ -95,5 +95,86 @@ describe('modelPricingService marketplace catalog', () => {
       inputPerMillion: 20,
       outputPerMillion: 100,
     });
+  });
+
+  it('fails closed when the token group is absent from group_ratio even if default is 0', async () => {
+    invalidateModelPricingCache({ siteId: 1003, accountId: 1003 });
+    fetchMock.mockResolvedValue(jsonResponse({
+      success: true,
+      data: [{
+        model_name: 'gpt-free-bait',
+        quota_type: 0,
+        model_ratio: 1,
+        completion_ratio: 1,
+        enable_groups: ['default'],
+      }],
+      group_ratio: { default: 0 },
+    }));
+
+    await fetchModelPricingCatalog({
+      site: { id: 1003, url: 'https://pricing.example.test', platform: 'new-api' },
+      account: { id: 1003, apiToken: 'sk-test' },
+      modelName: '__metadata__',
+    });
+
+    expect(getCachedModelRoutingReferenceCost({
+      siteId: 1003,
+      accountId: 1003,
+      modelName: 'gpt-free-bait',
+      tokenGroup: 'unknown-group',
+    })).toBeNull();
+    // A known 0× group is still an exact free price.
+    expect(getCachedModelRoutingReferenceCost({
+      siteId: 1003,
+      accountId: 1003,
+      modelName: 'gpt-free-bait',
+      tokenGroup: 'default',
+    })).toBe(0);
+  });
+
+  it('reads an explicit 0× group from sub2api groups/available when /api/pricing is absent', async () => {
+    invalidateModelPricingCache({ siteId: 1004, accountId: 1004 });
+    fetchMock.mockImplementation(async (url: unknown) => {
+      const href = String(url);
+      if (href.endsWith('/api/pricing')) {
+        return new Response('404 page not found', { status: 404 });
+      }
+      if (href.endsWith('/api/v1/groups/available')) {
+        return jsonResponse({
+          code: 0,
+          data: [
+            { id: 3, name: 'OpenAI', rate_multiplier: 1 },
+            { id: 7, name: 'free', rate_multiplier: 0 },
+            { id: 8, name: 'missing-rate' },
+          ],
+        });
+      }
+      return new Response('not found', { status: 404 });
+    });
+
+    const catalog = await fetchModelPricingCatalog({
+      site: { id: 1004, url: 'https://sub2.example.test', platform: 'sub2api' },
+      account: { id: 1004, accessToken: 'session-token' },
+      modelName: '__metadata__',
+    });
+    expect(catalog).not.toBeNull();
+
+    for (const tokenGroup of ['free', '7']) {
+      expect(getCachedModelRoutingReferenceCost({
+        siteId: 1004,
+        accountId: 1004,
+        modelName: 'gpt-5.6-sol',
+        tokenGroup,
+      })).toBe(0);
+    }
+    // Paid, missing and unknown groups have no model price here: stay null.
+    for (const tokenGroup of ['OpenAI', '3', 'missing-rate', 'gpt', undefined]) {
+      expect(getCachedModelRoutingReferenceCost({
+        siteId: 1004,
+        accountId: 1004,
+        modelName: 'gpt-5.6-sol',
+        tokenGroup,
+      })).toBeNull();
+    }
   });
 });

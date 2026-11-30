@@ -467,7 +467,45 @@ async function fetchPricingData(input: EstimateProxyCostInput): Promise<PricingD
     if (data && data.models.size > 0) return data;
   } catch {}
 
+  // sub2api has no /api/pricing; its groups/available endpoint is the only
+  // price signal (group rate multipliers, no per-model prices).
+  if (String(input.site.platform || '').trim().toLowerCase() === 'sub2api') {
+    for (const token of tokenCandidates) {
+      try {
+        const data = await fetchSub2ApiGroupPricing(baseUrl, token);
+        if (data) return data;
+      } catch {}
+    }
+  }
+
   return null;
+}
+
+async function fetchSub2ApiGroupPricing(baseUrl: string, token?: string): Promise<PricingData | null> {
+  if (!token) return null;
+  // Tolerate a stored token that already carries the scheme; a doubled
+  // "Bearer Bearer" would 401 silently and free-group routing would never fire.
+  const credentials = token.replace(/^Bearer\s+/i, '');
+  const headers: Record<string, string> = { Authorization: `Bearer ${credentials}` };
+  const payload = await fetchJson(`${baseUrl}/api/v1/groups/available`, { headers });
+  if (!payload || typeof payload !== 'object') return null;
+  const maybeData = unwrapPayload(payload);
+  if (!Array.isArray(maybeData)) return null;
+
+  // Group-only catalog: the only price signal is the group rate multiplier.
+  // A missing/invalid rate contributes no price signal at all.
+  const groupRatio: Record<string, number> = {};
+  for (const raw of maybeData) {
+    if (!raw || typeof raw !== 'object') continue;
+    const ratio = toNumber((raw as any).rate_multiplier, Number.NaN);
+    if (!Number.isFinite(ratio) || ratio < 0) continue;
+    const name = String((raw as any).name || '').trim();
+    if (name) groupRatio[name] = ratio;
+    const id = (raw as any).id;
+    if (id !== undefined && id !== null && String(id).trim()) groupRatio[String(id).trim()] = ratio;
+  }
+  if (Object.keys(groupRatio).length === 0) return null;
+  return { models: new Map(), groupRatio };
 }
 
 // Single-flight for cache misses: concurrent readers on the same site:account
@@ -562,7 +600,20 @@ export function getCachedModelRoutingReferenceCost(input: {
   }
 
   const model = resolveModelInMap(cached.models, input.modelName);
-  if (!model) return null;
+  if (!model) {
+    // Group-only catalog (e.g. sub2api groups/available, no per-model prices):
+    // the group multiplier is the only price signal — an explicit 0× group is
+    // an exact free price, anything else is unknown.
+    if (cached.models.size === 0) {
+      const boundGroup = input.tokenGroup ?? null;
+      return boundGroup && cached.groupRatio[boundGroup] === 0 ? 0 : null;
+    }
+    return null;
+  }
+
+  // A token bound to a group the catalog doesn't price has no known price:
+  // never bill routing at another group's ratio (a 0× default would read as free).
+  if (input.tokenGroup && cached.groupRatio[input.tokenGroup] === undefined) return null;
 
   // Bill the routing reference at the token's bound group ratio, mirroring
   // real billing. A 0× free group must yield a (near-)zero reference cost —

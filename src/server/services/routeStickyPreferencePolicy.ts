@@ -69,9 +69,11 @@ export function resolveEffectiveUnitCost(
     };
   }
 
-  if (configured != null && configured > 0) {
+  // An explicit 0 is a real free price, not a missing value: keep it exact so
+  // a zero balance reads as "nothing to pay", not "余额不足".
+  if (configured != null && configured >= 0) {
     return {
-      unitCost: Math.max(configured, MIN_EFFECTIVE_UNIT_COST),
+      unitCost: configured === 0 ? 0 : Math.max(configured, MIN_EFFECTIVE_UNIT_COST),
       source: 'configured',
     };
   }
@@ -84,7 +86,7 @@ export function resolveEffectiveUnitCost(
   });
   if (catalogCost != null) {
     return {
-      unitCost: Math.max(catalogCost, MIN_EFFECTIVE_UNIT_COST),
+      unitCost: catalogCost === 0 ? 0 : Math.max(catalogCost, MIN_EFFECTIVE_UNIT_COST),
       source: 'catalog',
     };
   }
