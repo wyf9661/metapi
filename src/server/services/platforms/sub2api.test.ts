@@ -690,6 +690,80 @@ describe('Sub2ApiAdapter', () => {
     expect(deleted).toBe('deleted');
   });
 
+  it.each([
+    { items: [{ id: 41, key: 'sk-new-token', name: 'key', status: 'active' }], total: 1, page: 1, page_size: 100, pages: 1 },
+    { items: [], total: 0, page: 1, page_size: 100, pages: 0 },
+    { items: [{ id: 41, key: 'sk-new-token' }], total: '1' },
+    { items: [{ id: 41, key: 'sk-newk****1234' }], total: 1 },
+  ])('confirms an old key is absent only from a complete successful list: %j', async (data) => {
+    const calls: string[] = [];
+    await startServer((req, res) => {
+      calls.push(`${req.method} ${req.url}`);
+      if (req.url === '/api/v1/keys?page=1&page_size=100') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ code: 0, message: 'success', data }));
+        return;
+      }
+      res.writeHead(404).end();
+    });
+
+    expect(await adapter.deleteApiToken(baseUrl, 'jwt-token', 'sk-old-token')).toBe('verified-absent');
+    expect(calls).toEqual(['GET /api/v1/keys?page=1&page_size=100']);
+  });
+
+  it.each([
+    { items: [{ id: 41, key: 'sk-new-token' }], total: 2 },
+    { items: [{ id: 41, key: 'sk-new-token' }], total: 1, page: 2 },
+    { items: [{ id: 41, key: 'sk-new-token' }], total: 1, pages: 2 },
+    { items: [{ id: 41, key: 'sk-new-token' }] },
+    { items: [], total: 1 },
+    { items: [], total: null },
+    { items: [{ id: 41 }], total: 1 },
+    { items: [{ key: 'sk-new-token' }], total: 1 },
+    { items: [null], total: 1 },
+    { items: [{ id: 41, key: 'sk-ab***cd' }], total: 1 },
+    { total: 0 },
+  ])('keeps deletion unconfirmed for incomplete or ambiguous lists: %j', async (data) => {
+    const methods: string[] = [];
+    await startServer((req, res) => {
+      methods.push(req.method || '');
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ code: 0, data }));
+    });
+
+    expect(await adapter.deleteApiToken(baseUrl, 'jwt-token', 'sk-old-token')).toBe('unconfirmed');
+    expect(methods).not.toContain('DELETE');
+  });
+
+  it.each([401, 500])('never infers absence from an HTTP %s failure', async (status) => {
+    const methods: string[] = [];
+    await startServer((req, res) => {
+      methods.push(req.method || '');
+      res.writeHead(status, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ code: status, message: 'listing failed' }));
+    });
+    expect(await adapter.deleteApiToken(baseUrl, 'jwt-token', 'sk-old-token')).toBe('unconfirmed');
+    expect(methods).not.toContain('DELETE');
+  });
+
+  it('uses the api-keys list variant to verify an absent key', async () => {
+    const calls: string[] = [];
+    await startServer((req, res) => {
+      calls.push(`${req.method} ${req.url}`);
+      if (req.url === '/api/v1/api-keys?page=1&page_size=100') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ code: 0, data: { items: [], total: 0 } }));
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    expect(await adapter.deleteApiToken(baseUrl, 'jwt-token', 'sk-old-token')).toBe('verified-absent');
+    expect(calls).toEqual([
+      'GET /api/v1/keys?page=1&page_size=100',
+      'GET /api/v1/api-keys?page=1&page_size=100',
+    ]);
+  });
+
   it('normalizes announcements from /api/v1/announcements', async () => {
     await startServer((req, res) => {
       if (req.url === '/api/v1/announcements?page=1&page_size=100') {

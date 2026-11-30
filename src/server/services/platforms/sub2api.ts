@@ -12,6 +12,10 @@ import {
 } from './base.js';
 import { withSiteProxyRequestInit } from '../siteProxy.js';
 import { stripTrailingSlashes } from '../urlNormalization.js';
+import { locateTokenInKeys } from '../../shared/tokenMask.js';
+
+type Sub2ApiKey = { id: number; key: string; name: string; enabled: boolean; tokenGroup: string | null };
+type Sub2ApiKeyList = { items: Sub2ApiKey[]; complete: boolean };
 
 function normalizeBaseUrl(baseUrl: string): string {
   return stripTrailingSlashes(baseUrl || '');
@@ -252,17 +256,18 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
     return true;
   }
 
-  private parseTokenItems(payload: any): Array<{ id: number; key: string; name: string; enabled: boolean; tokenGroup: string | null }> {
+  private parseTokenItems(payload: any): Sub2ApiKeyList | null {
     const source = payload?.data ?? payload;
     const rawItems = (() => {
       if (Array.isArray(source)) return source;
       if (Array.isArray(source?.items)) return source.items;
       if (Array.isArray(source?.list)) return source.list;
       if (Array.isArray(source?.data)) return source.data;
-      return [];
+      return null;
     })();
+    if (!rawItems) return null;
 
-    const items: Array<{ id: number; key: string; name: string; enabled: boolean; tokenGroup: string | null }> = [];
+    const items: Sub2ApiKey[] = [];
     for (const item of rawItems) {
       const key = typeof item?.key === 'string' ? item.key.trim() : '';
       if (!key) continue;
@@ -287,7 +292,16 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
         tokenGroup,
       });
     }
-    return items;
+    const rawTotal = source?.total;
+    const total = typeof rawTotal === 'number' || (typeof rawTotal === 'string' && rawTotal.trim())
+      ? Number(rawTotal)
+      : Number.NaN;
+    // Only explicit complete pagination and zero skipped rows can prove absence.
+    const complete = Number.isSafeInteger(total) && total === rawItems.length
+      && items.length === rawItems.length
+      && (source?.page === undefined || Number(source.page) === 1)
+      && (source?.pages === undefined || Number(source.pages) === 1 || (total === 0 && Number(source.pages) === 0));
+    return { items, complete };
   }
 
   private parseGroupItems(payload: any): string[] {
@@ -505,7 +519,7 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
     return normalizedBase;
   }
 
-  private async listApiKeys(baseUrl: string, accessToken: string): Promise<Array<{ id: number; key: string; name: string; enabled: boolean; tokenGroup: string | null }>> {
+  private async listApiKeys(baseUrl: string, accessToken: string): Promise<Sub2ApiKeyList | null> {
     const endpoints = [
       '/api/v1/keys?page=1&page_size=100',
       '/api/v1/api-keys?page=1&page_size=100',
@@ -518,15 +532,15 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
           headers,
         });
         const data = this.parseSub2ApiEnvelope<any>(res, endpoint);
-        const items = this.parseTokenItems(data);
-        if (items.length > 0) return items;
+        const list = this.parseTokenItems(data);
+        if (list && (list.items.length > 0 || list.complete)) return list;
       } catch {}
     }
 
     // Every credential/endpoint variant failed: leave a trace instead of a bare
     // null, otherwise the caller only sees "nothing worked".
     console.warn('[sub2api] listApiKeys: all variants failed');
-    return [];
+    return null;
   }
 
   private async fetchModelsByToken(baseUrl: string, token: string): Promise<string[]> {
@@ -797,7 +811,7 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
 
   override async getApiTokens(baseUrl: string, accessToken: string): Promise<ApiTokenInfo[]> {
     try {
-      const keys = await this.listApiKeys(normalizeBaseUrl(baseUrl), accessToken);
+      const keys = (await this.listApiKeys(normalizeBaseUrl(baseUrl), accessToken))?.items ?? [];
       return keys.map((item) => {
         const tokenInfo: ApiTokenInfo = {
           name: item.name,
@@ -884,16 +898,16 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
     const normalizedBase = normalizeBaseUrl(baseUrl);
     let tokenId: number | null = null;
     try {
-      const items = await this.listApiKeys(normalizedBase, accessToken);
-      tokenId = items.find((item) => this.normalizeTokenKeyForCompare(item.key) === targetKey)?.id || null;
+      const list = await this.listApiKeys(normalizedBase, accessToken);
+      if (!list) return 'unconfirmed';
+      const verdict = locateTokenInKeys(targetKey, list.items.map((item) => this.normalizeTokenKeyForCompare(item.key)));
+      if (!verdict.present || verdict.index === null) {
+        return list.complete && verdict.absent ? 'verified-absent' : 'unconfirmed';
+      }
+      tokenId = list.items[verdict.index].id;
     } catch {
       return 'unconfirmed';
     }
-
-    // `listApiKeys` is a single page (page_size=100), so it cannot prove that a
-    // missing key does not exist on a later page — keep the local row unless
-    // the key was actually found and revoked.
-    if (!tokenId) return 'unconfirmed';
 
     const endpoints = [
       `/api/v1/keys/${tokenId}`,
