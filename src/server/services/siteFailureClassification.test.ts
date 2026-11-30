@@ -164,6 +164,40 @@ describe('siteFailureClassification', () => {
     expect(isValidationRuntimeFailure({ errorText: 'invalid request body' })).toBe(true);
   });
 
+  it('classifies a per-conversation turn limit as failover-eligible without health damage', () => {
+    // Real production text (星驰API): a per-CONVERSATION state cap, not site
+    // health and not a token-window overflow. Retry must switch SITE (sibling
+    // channels share the conversation), skip same-site endpoint thrash, and
+    // leave no cooldown / health penalty behind.
+    const turnLimit = '当前会话模型已回复 105 轮，达到上限（105 model turns）。建议新开会话，或输入 /compact 压缩上下文，或输入 /new 开启新会话';
+    const decision = classifyProxyFailure({ status: 400, errorText: turnLimit });
+    expect(decision).toMatchObject({
+      class: 'conversation_turn_limit',
+      retryChannel: true,
+      cascadeEndpoint: false,
+      cooldownScope: 'none',
+    });
+    expect(buildProxyFailureDisposition({ status: 400, errorText: turnLimit })).toMatchObject({
+      class: 'conversation_turn_limit',
+      retryAction: 'failover_channel',
+      incrementFailure: false,
+      clearSticky: false,
+      clearLastSuccess: false,
+    });
+    // Sibling channels of the same site share the conversation state: the
+    // retry must not re-enter this site with the same conversation.
+    expect(shouldExcludeSiteForRequestFailure({ status: 400, errorText: turnLimit })).toBe(true);
+    // The request-level failure must not stall the failover streak.
+    expect(isLowValueFailoverFailureClass('conversation_turn_limit')).toBe(false);
+  });
+
+  it('does not mistake turn mentions without a limit, or token limits, for a conversation turn cap', () => {
+    expect(classifyProxyFailure({ status: 400, errorText: '已回复 3 轮' }).class).not.toBe('conversation_turn_limit');
+    expect(classifyProxyFailure({ status: 400, errorText: '对话轮数已达上限' }).class).not.toBe('conversation_turn_limit');
+    expect(classifyProxyFailure({ status: 400, errorText: 'conversation length limit exceeded' }).class)
+      .not.toBe('conversation_turn_limit');
+  });
+
   it('classifies group-capacity 404 as model_unsupported with channel_model cooldown', () => {
     const decision = classifyProxyFailure({
       status: 404,

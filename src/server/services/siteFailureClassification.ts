@@ -74,6 +74,7 @@ export type ProxyFailureClass =
   | 'endpoint_pool_down'
   | 'local_capacity'
   | 'minute_rate_limit'
+  | 'conversation_turn_limit'
   | 'unknown';
 
 export type ProxyFailureDecision = {
@@ -87,6 +88,23 @@ export type ProxyFailureDecision = {
   /** Scope hint for cooldown / health bookkeeping. */
   cooldownScope: 'channel' | 'channel_model' | 'endpoint' | 'credential' | 'site' | 'none';
 };
+
+/**
+ * Conversation-turn limit (e.g. 星驰API: 「当前会话模型已回复 105 轮，达到上限
+ * （105 model turns）」). A per-CONVERSATION state limit, not a token-window
+ * overflow and not site health: retrying the same conversation on another
+ * channel of the same site reproduces it, another site may serve it fine.
+ * Requires both a turn-count mention and a limit semantic so ordinary 400s
+ * never match.
+ */
+export function isConversationTurnLimitError(status: number, errorText: string | null | undefined): boolean {
+  if (Math.trunc(Number(status) || 0) !== 400) return false;
+  const text = String(errorText || '');
+  if (!text.trim()) return false;
+  const mentionsTurnCount = /(?:已回复|已进行|已用)\s*\d+\s*轮|\b\d+\s*(?:model\s+)?turns?\b/i.test(text);
+  const statesALimit = /上限|达到限制|轮数限制|(?:reached|exceeded|hit)[^\n]{0,30}limit|turn[^\n]{0,20}limit/i.test(text);
+  return mentionsTurnCount && statesALimit;
+}
 
 const QUOTA_OR_CREDIT_PATTERNS: RegExp[] = [
   /run\s+out\s+of\s+credits/i,
@@ -587,6 +605,23 @@ export function classifyProxyFailure(context: SiteRuntimeFailureContext = {}): P
     };
   }
 
+  // Conversation-turn limit (e.g. 星驰API 105 轮上限): a per-conversation
+  // state rejection. Fail over to another SITE for this request (sibling
+  // channels of the same site share the conversation state cap), but never
+  // treat it as site ill-health — no cooldown, no health penalty, and the
+  // original 400 text (with its /compact //new hints) still reaches the client.
+  // Sits above the context-overflow check: "已回复 105 轮" must not poison
+  // the token-context learning table.
+  if (isConversationTurnLimitError(status, errorText)) {
+    return {
+      class: 'conversation_turn_limit',
+      retryChannel: true,
+      cascadeEndpoint: false,
+      cooldownWeight: 0.1,
+      cooldownScope: 'none',
+    };
+  }
+
   // Context-window overflow: the request is larger than this channel's model
   // window. When context-aware routing is enabled, fail over to another
   // candidate — with per-site capabilities, ANOTHER SITE may serve a larger
@@ -1070,7 +1105,10 @@ export function shouldExcludeSiteForRequestFailure(context: SiteRuntimeFailureCo
   // whole site for it: the sibling is the cheapest recovery we have.
   if (classifyProxyFailure(context).class === 'minute_rate_limit') return false;
   const decision = classifyProxyFailure(context);
-  if (decision.class === 'waf_blocked'
+  if (decision.class === 'conversation_turn_limit'
+    // The same conversation on a sibling channel of this site reproduces the
+    // turn cap; another site may serve it. Site-scoped for THIS request only.
+    || decision.class === 'waf_blocked'
     || decision.class === 'credential_invalid'
     || decision.class === 'timeout'
     || decision.class === 'transient_upstream'
