@@ -243,7 +243,7 @@ export async function writeSurfaceProxyLog(input: {
   promptTokens?: number | null;
   completionTokens?: number | null;
   totalTokens?: number | null;
-  estimatedCost?: number;
+  estimatedCost?: number | null;
   billingDetails?: unknown;
   upstreamPath?: string | null;
   usageSource?: 'upstream' | 'self-log' | 'unknown' | null;
@@ -429,7 +429,7 @@ export async function recordSurfaceSuccess(input: {
     completionTokens?: number | null;
     totalTokens?: number | null;
     usageSource?: 'upstream' | 'self-log' | 'unknown';
-    estimatedCost?: number;
+    estimatedCost?: number | null;
     billingDetails?: unknown;
     upstreamPath?: string | null;
   }) => Promise<void>;
@@ -567,7 +567,7 @@ export async function recordSurfaceSuccess(input: {
     completionTokens: logTokens.completionTokens,
     totalTokens: logTokens.totalTokens,
     usageSource: resolvedUsage.usageSource,
-    estimatedCost,
+    estimatedCost: resolvedUsage.usageSource === 'unknown' && estimatedCost === 0 ? null : estimatedCost,
     billingDetails,
     upstreamPath: input.upstreamPath,
   });
@@ -645,7 +645,7 @@ export function createSurfaceFailureToolkit(input: {
     completionTokens?: number | null;
     totalTokens?: number | null;
     usageSource?: 'upstream' | 'self-log' | 'unknown';
-    estimatedCost?: number;
+    estimatedCost?: number | null;
     billingDetails?: unknown;
     upstreamPath?: string | null;
   }) => {

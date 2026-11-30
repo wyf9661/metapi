@@ -814,7 +814,12 @@ describe('stats proxy logs routes', () => {
       promptTokens: null,
       completionTokens: null,
       totalTokens: null,
+      estimatedCost: null,
     });
+    const logId = (body.items[0] as { id?: number }).id;
+    const detail = await app.inject({ method: 'GET', url: `/api/stats/proxy-logs/${logId}` });
+    expect(detail.statusCode).toBe(200);
+    expect(detail.json()).toMatchObject({ usageSource: 'unknown', estimatedCost: null });
   });
 
   it('supports split query/meta endpoints for progressive loading', async () => {

@@ -1399,10 +1399,45 @@ describe('selectSurfaceChannelForAttempt', () => {
       upstreamUsagePresent: false,
     }));
     expect(logSuccess).toHaveBeenCalledWith(expect.objectContaining({
+      status: 'success',
       promptTokens: null,
       completionTokens: null,
       totalTokens: null,
       usageSource: 'unknown',
+      estimatedCost: null,
+    }));
+    expect(recordSuccessMock).toHaveBeenCalledWith(11, 250, 0, 'upstream-model');
+  });
+
+  it.each(['upstream', 'self-log'] as const)('preserves a known zero cost from %s usage', async (usageSource) => {
+    resolveProxyUsageWithSelfLogFallbackMock.mockResolvedValue({
+      promptTokens: 0, completionTokens: 0, totalTokens: 0,
+      recoveredFromSelfLog: usageSource === 'self-log', estimatedCostFromQuota: 0,
+      selfLogBillingMeta: null, usageSource,
+    });
+    resolveProxyLogBillingMock.mockResolvedValue({ estimatedCost: 0, billingDetails: null });
+    const logSuccess = vi.fn().mockResolvedValue(undefined);
+    const { recordSurfaceSuccess } = await import('./sharedSurface.js');
+
+    await recordSurfaceSuccess({
+      selected: {
+        channel: { id: 11, routeId: 22 },
+        account: { id: 33 },
+        site: { id: 44, url: 'https://upstream.example.com', platform: 'new-api' },
+        tokenValue: 'fixture-token', actualModel: 'upstream-model',
+      },
+      requestedModel: 'test-model', modelName: 'upstream-model',
+      parsedUsage: {
+        promptTokens: 0, completionTokens: 0, totalTokens: 0,
+        cacheReadTokens: 0, cacheCreationTokens: 0, promptTokensIncludeCache: null,
+      },
+      upstreamUsagePresent: usageSource === 'upstream',
+      requestStartedAtMs: 1000, latencyMs: 250, retryCount: 0, logSuccess,
+    });
+
+    expect(logSuccess).toHaveBeenCalledWith(expect.objectContaining({
+      status: 'success', promptTokens: 0, completionTokens: 0, totalTokens: 0,
+      usageSource, estimatedCost: 0,
     }));
   });
 

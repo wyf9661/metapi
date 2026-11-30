@@ -282,6 +282,9 @@ function mapProxyLogRow(
   );
   return {
     ...row.proxy_logs,
+    estimatedCost: normalizeProxyLogUsageSource(legacyMeta.usageSource) === 'unknown' && row.proxy_logs.estimatedCost === 0
+      ? null
+      : row.proxy_logs.estimatedCost,
     isStream:
       row.proxy_logs.isStream == null ? null : Boolean(row.proxy_logs.isStream),
     firstByteLatencyMs:
