@@ -52,10 +52,6 @@ export type SiteSavePayload = {
   paramOverride?: string | null;
   globalWeight: number;
   protocolProfile?: string | null;
-  postRefreshProbeEnabled?: boolean;
-  postRefreshProbeModel?: string;
-  postRefreshProbeScope?: 'single' | 'all';
-  postRefreshProbeLatencyThresholdMs?: number;
 };
 
 type SiteSaveAction =

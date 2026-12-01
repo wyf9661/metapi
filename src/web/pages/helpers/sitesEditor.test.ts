@@ -35,10 +35,6 @@ describe('buildSiteSaveAction', () => {
         customHeadersOverrideRequestHeaders: true,
 
         globalWeight: 1.2,
-        postRefreshProbeEnabled: true,
-        postRefreshProbeModel: 'gpt-4o',
-        postRefreshProbeScope: 'single',
-        postRefreshProbeLatencyThresholdMs: 2500,
       },
     );
 
@@ -57,10 +53,6 @@ describe('buildSiteSaveAction', () => {
         customHeadersOverrideRequestHeaders: true,
 
         globalWeight: 1.2,
-        postRefreshProbeEnabled: true,
-        postRefreshProbeModel: 'gpt-4o',
-        postRefreshProbeScope: 'single',
-        postRefreshProbeLatencyThresholdMs: 2500,
       },
     });
   });

@@ -62,8 +62,6 @@ describe('POST /api/sites/:id/probe-now target selection', () => {
       url: 'https://probe-target.example.invalid',
       platform: 'new-api',
       status: 'active',
-      postRefreshProbeScope: 'single',
-      postRefreshProbeModel: 'deepseek-v4-flash',
     }).returning().get();
     siteId = site.id;
     const account = await db.insert(schema.accounts).values({
@@ -110,10 +108,7 @@ describe('POST /api/sites/:id/probe-now target selection', () => {
     ]);
   });
 
-  it('treats an explicit modelName without scope as single even when the site default is all', async () => {
-    await db.update(schema.sites).set({ postRefreshProbeScope: 'all' })
-      .where(eq(schema.sites.id, siteId)).run();
-
+  it('treats an explicit modelName without scope as single', async () => {
     const response = await app.inject({
       method: 'POST',
       url: `/api/sites/${siteId}/probe-now`,
@@ -145,9 +140,6 @@ describe('POST /api/sites/:id/probe-now target selection', () => {
     await db.insert(schema.modelAvailability).values({
       accountId, modelName: 'claude-opus-5', available: true,
     }).run();
-    await db.update(schema.sites).set({ postRefreshProbeScope: 'all' })
-      .where(eq(schema.sites.id, siteId)).run();
-
     const response = await app.inject({
       method: 'POST',
       url: `/api/sites/${siteId}/probe-now`,
@@ -168,15 +160,13 @@ describe('POST /api/sites/:id/probe-now target selection', () => {
     }));
   });
 
-  it.each(['claude-opus-5', 'missing-configured-model', ''])('keeps default single-model selection when modelName is omitted: %j', async (configuredModel) => {
+  it('probes the first discovered model when modelName is omitted', async () => {
     await db.insert(schema.modelAvailability).values({
       accountId, modelName: 'claude-opus-5', available: true,
     }).run();
-    await db.update(schema.sites).set({ postRefreshProbeModel: configuredModel })
-      .where(eq(schema.sites.id, siteId)).run();
     const available = await db.select().from(schema.modelAvailability)
       .where(eq(schema.modelAvailability.accountId, accountId)).all();
-    const expectedModel = configuredModel === 'claude-opus-5' ? configuredModel : available[0].modelName;
+    const expectedModel = available[0].modelName;
 
     const response = await app.inject({
       method: 'POST',
@@ -198,13 +188,10 @@ describe('POST /api/sites/:id/probe-now target selection', () => {
   it.each([
     { scope: 'all', modelName: 'missing-requested-model' },
     { scope: 'all', modelName: '' },
-    {},
-  ])('keeps all-model selection for an explicit or configured all scope: %j', async (payload) => {
+  ])('keeps all-model selection for an explicit all scope: %j', async (payload) => {
     await db.insert(schema.modelAvailability).values({
       accountId, modelName: 'claude-opus-5', available: true,
     }).run();
-    await db.update(schema.sites).set({ postRefreshProbeScope: 'all' })
-      .where(eq(schema.sites.id, siteId)).run();
 
     const response = await app.inject({
       method: 'POST',
