@@ -28,6 +28,7 @@ import { isCodexGatedPlatform } from '../shared/codexGatedPlatforms.js';
 import {
   isModelDisabledForSite,
   loadSiteDisabledModelsIndex,
+  pruneStaleDisabledModelsForAccount,
 } from './siteDisabledModels.js';
 
 const API_TOKEN_DISCOVERY_TIMEOUT_MS = 8_000;
@@ -570,7 +571,9 @@ async function doRefreshModelsForAccount(
   };
 
   // Collect manual model names so discovered models that collide are skipped (unique index).
-  const manualModelNames = new Set(
+  // Typed explicitly: drizzle's `.all()` widens the row type, and the set is also
+  // handed to the stale-disable pruning below, which needs `Iterable<string>`.
+  const manualModelNames = new Set<string>(
     (await db.select({ modelName: schema.modelAvailability.modelName })
       .from(schema.modelAvailability)
       .where(and(
@@ -799,7 +802,9 @@ async function doRefreshModelsForAccount(
 
   // Last resort: managed-token discovery produced nothing (masked keys / network).
   // Fall back to session models so the account is not left empty.
+  let usedSessionFallbackForManagedTokens = false;
   if (preferManagedTokenDiscovery && accountModels.size === 0) {
+    usedSessionFallbackForManagedTokens = true;
     await discoverModelsWithCredential(account.accessToken);
   }
 
@@ -847,6 +852,34 @@ async function doRefreshModelsForAccount(
         checkedAt,
       })),
     ).onConflictDoNothing().run();
+  }
+
+  // Drop disabled-model rows whose model no longer exists upstream, so a model
+  // that reappears is not silently blocked by a stale disable.
+  //
+  // Only when the picture is trustworthy: every credential we tried answered
+  // (failureMessages empty) and we did not have to fall back to the account
+  // session list. A partial list would re-enable models that are merely
+  // temporarily invisible, and a re-enabled model is a billable surprise.
+  if (failureMessages.length === 0 && !usedSessionFallbackForManagedTokens) {
+    try {
+      const pruned = await pruneStaleDisabledModelsForAccount({
+        siteId: site.id,
+        accountId: account.id,
+        discoveredModelNames: accountModels.values(),
+        manualModelNames,
+      });
+      if (pruned > 0) {
+        console.info(`[model-refresh] pruned ${pruned} stale disabled model(s)`, account.id);
+      }
+    } catch (err) {
+      // Cleanup is best-effort: never fail a successful refresh over it.
+      console.warn(
+        '[model-refresh] prune stale disabled models failed',
+        account.id,
+        err instanceof Error ? err.message : String(err),
+      );
+    }
   }
 
   await setAccountRuntimeHealth(account.id, {
