@@ -75,10 +75,6 @@ jobs:
           - platform: windows
             runner: windows-latest
             artifactLabel: windows-x64
-            runner: macos-15
-            artifactLabel: mac-arm64
-            packageCommand: npx electron-builder --config electron-builder.yml --publish never --mac --arm64
-            expectedMacArch: arm64
           - platform: mac-x64
             runner: macos-15-intel
             artifactLabel: mac-x64
