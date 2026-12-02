@@ -2,9 +2,6 @@ import { createContext, useEffect, useMemo, useRef, useState, type ReactNode } f
 
 /** Debounce before auto-detecting while the operator is still typing. */
 const AUTO_DETECT_DEBOUNCE_MS = 700;
-// Raw, untranslated group key: the brand list is sorted against it, so it must
-// not change with the UI language.
-const OTHER_BRAND_NAME = '其他';
 
 /**
  * Only probe once what was typed is host-like. `new URL('htt')` parses fine, so
@@ -46,8 +43,6 @@ import {
 } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import { api } from '../api.js';
-import { getAuthToken } from '../authSession.js';
-import { getBrand } from '../components/BrandIcon.js';
 import CenteredModal from '../components/CenteredModal.js';
 import ResponsiveFilterPanel from '../components/ResponsiveFilterPanel.js';
 import { useToast } from '../components/Toast.js';
@@ -334,10 +329,10 @@ export default function Sites() {
     siteName?: string;
   }>(null);
   const lastEditorRef = useRef<SiteEditorState | null>(null);
-  const loadingModelsSiteIdRef = useRef<number | null>(null);
   const rowRefs = useRef<Map<number, HTMLTableRowElement>>(new Map());
   const sitesTableWrapRef = useRef<HTMLDivElement | null>(null);
   const highlightTimerRef = useRef<number | null>(null);
+  const autoDetectTimerRef = useRef<number | null>(null);
   const toast = useToast();
   // The whole row is the drag surface, so the sensors must not steal gestures
   // the row already needs:
@@ -349,18 +344,6 @@ export default function Sites() {
     useSensor(TouchSensor, { activationConstraint: { delay: 180, tolerance: 8 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
   );
-  const [probeModel, setProbeModel] = useState('');
-  const [probeScope, setProbeScope] = useState<'single' | 'all'>('single');
-  const [probeLatencyThreshold, setProbeLatencyThreshold] = useState('0');
-  const [probing, setProbing] = useState(false);
-  type ProbeLogEntry = { id: number; time: string; text: string; color?: string };
-  const [probeLog, setProbeLog] = useState<ProbeLogEntry[]>([]);
-  const [probeCompleted, setProbeCompleted] = useState(false);
-  const probeAbortRef = useRef<AbortController | null>(null);
-  const autoDetectTimerRef = useRef<number | null>(null);
-  const probeLogEndRef = useRef<HTMLDivElement | null>(null);
-  const probeLogSeqRef = useRef(0);
-  const [availableModels, setAvailableModels] = useState<string[]>([]);
   const selectedInitializationPreset = useMemo(
     () => getSiteInitializationPreset(selectedInitializationPresetId),
     [selectedInitializationPresetId],
@@ -397,34 +380,6 @@ export default function Sites() {
   useEffect(() => {
     latestInitializationPresetIdRef.current = selectedInitializationPresetId;
   }, [selectedInitializationPresetId]);
-
-  useEffect(() => {
-    if (!editor) {
-      probeAbortRef.current?.abort();
-      probeAbortRef.current = null;
-    }
-  }, [editor]);
-
-  useEffect(() => () => {
-    probeAbortRef.current?.abort();
-    probeAbortRef.current = null;
-  }, []);
-
-  const brandGroups = useMemo(() => {
-    const allModels = Array.from(new Set(availableModels));
-    const groups = new Map<string, string[]>();
-    for (const model of allModels) {
-      const brand = getBrand(model);
-      const brandName = brand?.name || OTHER_BRAND_NAME;
-      if (!groups.has(brandName)) groups.set(brandName, []);
-      groups.get(brandName)!.push(model);
-    }
-    return [...groups.entries()].sort((a, b) => {
-      if (a[0] === OTHER_BRAND_NAME) return 1;
-      if (b[0] === OTHER_BRAND_NAME) return -1;
-      return a[0].localeCompare(b[0], undefined, { sensitivity: 'base' });
-    });
-  }, [availableModels]);
 
   if (editor) lastEditorRef.current = editor;
   const activeEditor = editor || lastEditorRef.current;
@@ -626,170 +581,6 @@ export default function Sites() {
     setForm(hydrateSiteForm(siteFormFromSite(site)));
     setSelectedInitializationPresetId(detectSiteInitializationPreset(site.url, site.platform)?.id || null);
     scrollToEditorTop();
-    const loadSiteId = site.id;
-    loadingModelsSiteIdRef.current = loadSiteId;
-    setAvailableModels([]);
-    setProbeLog([]);
-    setProbeCompleted(false);
-    probeAbortRef.current?.abort();
-    probeAbortRef.current = null;
-    api.getSiteAvailableModels(site.id)
-      .then((availableRes: any) => {
-        if (loadingModelsSiteIdRef.current !== loadSiteId) return;
-        setAvailableModels(Array.isArray(availableRes?.models) ? availableRes.models : []);
-      })
-      .catch((err: any) => {
-        console.warn('Failed to load site available models:', err?.message || err);
-      });
-  };
-
-  const handleProbeNow = async () => {
-    if (!editor || editor.mode !== 'edit') return;
-    const siteId = editor.editingSiteId;
-    const now = () => new Date().toLocaleTimeString('zh-CN', { hour12: false });
-    const addLog = (text: string, color?: string) =>
-      setProbeLog((prev) => [
-        ...prev,
-        { id: probeLogSeqRef.current++, time: now(), text, color },
-      ]);
-
-    probeAbortRef.current?.abort();
-    const controller = new AbortController();
-    probeAbortRef.current = controller;
-    setProbing(true);
-    setProbeLog([]);
-    setProbeCompleted(false);
-
-    try {
-      const token = getAuthToken(localStorage);
-      const params = new URLSearchParams({ scope: probeScope });
-      if (probeScope === 'single' && String(probeModel ?? '').trim()) params.set('modelName', String(probeModel ?? '').trim());
-      const threshold = parseInt(probeLatencyThreshold, 10);
-      if (Number.isFinite(threshold) && threshold > 0) params.set('latencyThresholdMs', String(threshold));
-
-      const res = await fetch(`/api/sites/${siteId}/probe-stream?${params}`, {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-        signal: controller.signal,
-      });
-
-      if (!res.ok || !res.body) {
-        let errMsg = `连接失败 (HTTP ${res.status})`;
-        try { const j = await res.json() as any; errMsg = j?.error || j?.message || errMsg; } catch { /* ignore */ }
-        addLog(errMsg, 'var(--color-danger)');
-        toast.error(errMsg);
-        return;
-      }
-
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder();
-      let buf = '';
-
-      const handleSseEvent = (type: string, rawData: string) => {
-        try {
-          const d = JSON.parse(rawData);
-          if (type === 'start') {
-            addLog(`开始探测，范围：${d.scope === 'all' ? tr('全部模型') : tr('指定模型')}，共 ${d.modelsCount} 个`);
-          } else if (type === 'model') {
-            const s = d.status === 'supported' ? tr('✓ 可用')
-              : d.status === 'unsupported'
-                ? (d.latencyExceeded ? `✗ 延迟超限 (${d.latencyMs}ms)` : tr('✗ 不可用'))
-              : d.status === 'skipped' ? tr('— 已跳过')
-              : d.status === 'inconclusive' ? tr('? 未得出结论')
-              : tr('✗ 不可用');
-            const lat = d.latencyMs != null && d.status !== 'skipped' ? ` (${d.latencyMs}ms)` : '';
-            const c = d.status === 'supported' ? 'var(--color-success)'
-              : d.status === 'skipped' || d.status === 'inconclusive' ? 'var(--color-text-muted)'
-              : 'var(--color-danger)';
-            const reasonText = (() => {
-              if (!d.reason || d.status === 'supported' || d.status === 'skipped') return '';
-              const r = d.reason;
-              if (/timeout/i.test(r)) return tr('超时');
-              if (/missing credential|no.*token/i.test(r)) return tr('无 Token');
-              if (/no compatible.*endpoint|no.*endpoint candidate/i.test(r)) return tr('无可用端点');
-              if (/no such model|unknown model/i.test(r)) return tr('模型不存在');
-              if (/not found/i.test(r)) return tr('未找到');
-              if (/access denied|forbidden|permission/i.test(r)) return tr('无权限');
-              if (/rate.?limit|too many request/i.test(r)) return tr('触发频率限制');
-              if (/响应延迟/.test(r)) return r;
-              return r.length > 60 ? r.slice(0, 57) + '…' : r;
-            })();
-            addLog(`${s}${lat}  ${d.modelName}${reasonText ? `  —  ${reasonText}` : ''}`, c);
-            setTimeout(() => probeLogEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 30);
-          } else if (type === 'action') {
-            if (d.action === 'disabled') addLog(`  ↳ ${tr('已加入该 key 的禁用列表')}: ${d.modelName}`, 'var(--color-text-muted)');
-          } else if (type === 'complete') {
-            const inconclusiveCount = Number(d.inconclusive || 0);
-            if (d.unsupported > 0) {
-              addLog(`完成：${d.probed} 个模型已探测，${d.unsupported} 个不可用已自动加入禁用列表`, 'var(--color-danger)');
-              toast.error(`${d.unsupported} 个模型不可用，已自动加入禁用列表`);
-              if (inconclusiveCount > 0) {
-                addLog(`另有 ${inconclusiveCount} 个模型未得出结论（超时/异常），未做任何禁用`, 'var(--color-text-muted)');
-              }
-            } else if (inconclusiveCount > 0) {
-              addLog(`完成：${d.probed} 个模型已探测，${inconclusiveCount} 个未得出结论（超时/异常），未做任何禁用`, 'var(--color-text-muted)');
-              toast.info(`${inconclusiveCount} 个模型未得出结论（超时/异常），未做禁用，可稍后重试`);
-            } else {
-              addLog(`完成：${d.probed} 个模型均可用`, 'var(--color-success)');
-              toast.success(`探测完成：${d.probed} 个模型均可用`);
-            }
-            setTimeout(() => probeLogEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 30);
-            // Refresh the discovered-model list to reflect probe results
-            api.getSiteAvailableModels(siteId)
-              .then((res: any) => {
-                setAvailableModels(Array.isArray(res?.models) ? res.models : []);
-              })
-              .catch((err: unknown) => {
-                // Silent before: the model list silently kept stale data.
-                console.warn('[sites] failed to refresh available models after probe', err);
-                toast.error(tr('刷新可用模型失败'));
-              })
-              .finally(() => setProbeCompleted(true));
-          } else if (type === 'error') {
-            addLog(d.message || tr('探测失败'), 'var(--color-danger)');
-            toast.error(d.message || tr('探测失败'));
-            // Refresh model state even on error
-            api.getSiteAvailableModels(siteId)
-              .then((res: any) => {
-                setAvailableModels(Array.isArray(res?.models) ? res.models : []);
-              })
-              .catch((err: unknown) => {
-                // Silent before: the model list silently kept stale data.
-                console.warn('[sites] failed to refresh available models after probe', err);
-                toast.error(tr('刷新可用模型失败'));
-              })
-              .finally(() => setProbeCompleted(true));
-          }
-        } catch { /* ignore parse errors */ }
-      };
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buf += decoder.decode(value, { stream: true });
-        const parts = buf.split('\n\n');
-        buf = parts.pop() ?? '';
-        for (const part of parts) {
-          let eventType = 'message';
-          let data = '';
-          for (const line of part.split('\n')) {
-            if (line.startsWith('event: ')) eventType = line.slice(7).trim();
-            else if (line.startsWith('data: ')) data = line.slice(6).trim();
-          }
-          if (data) handleSseEvent(eventType, data);
-        }
-      }
-    } catch (e) {
-      const eMessage = e instanceof Error ? e.message : String(e);
-      if (e instanceof Error && e.name === 'AbortError') {
-        setProbeLog((prev) => [...prev, { id: probeLogSeqRef.current++, time: new Date().toLocaleTimeString('zh-CN', { hour12: false }), text: tr('已手动停止'), color: 'var(--color-text-muted)' }]);
-        return;
-      }
-      addLog(eMessage || tr('探测失败'), 'var(--color-danger)');
-      toast.error(eMessage || tr('探测失败'));
-    } finally {
-      setProbing(false);
-      probeAbortRef.current = null;
-    }
   };
 
   const handleSave = async () => {
@@ -1742,142 +1533,6 @@ export default function Sites() {
               />
             </div>
           </div>
-
-          {isEditing && (
-            <div style={{ marginTop: 16, padding: '14px', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-sm)', background: 'var(--color-bg-inset)' }}>
-              <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 8 }}>{tr('手动探测模型可用性')}</div>
-              <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 10 }}>{tr('按需对本站模型发送一次真实测试请求，判定确定不可用的模型会加入该 key 的禁用列表并重建路由。刷新模型列表不会自动探测。')}</div>
-              <div style={{ display: 'flex', gap: 8, marginBottom: 10, flexWrap: 'wrap' }}>
-                {([['single', tr('指定模型')] , ['all', tr('全部模型')]] as const).map(([val, label]) => (
-                  <label
-                    key={val}
-                    style={{
-                      display: 'flex', alignItems: 'center', gap: 6,
-                      cursor: 'pointer',
-                      padding: '5px 12px', borderRadius: 'var(--radius-sm)', fontSize: 12,
-                      border: `1px solid ${probeScope === val ? 'var(--color-primary)' : 'var(--color-border-light)'}`,
-                      background: probeScope === val ? 'color-mix(in srgb, var(--color-primary) 8%, transparent)' : 'transparent',
-                      userSelect: 'none',
-                    }}
-                  >
-                    <input
-                      type="radio"
-                      name="siteProbeScope"
-                      value={val}
-                      checked={probeScope === val}
-                      onChange={() => setProbeScope(val)}
-                      style={{ accentColor: 'var(--color-primary)', width: 13, height: 13 }}
-                    />
-                    {label}
-                  </label>
-                ))}
-              </div>
-              {probeScope === 'single' && (
-                <input
-                  type="text"
-                  placeholder={tr('探测模型名（留空则取第一个已发现模型）')}
-                  value={probeModel}
-                  onChange={(e) => setProbeModel(e.target.value)}
-                  style={{
-                    width: '100%', padding: '6px 10px', border: '1px solid var(--color-border)',
-                    borderRadius: 'var(--radius-sm)', fontSize: 12, outline: 'none',
-                    background: 'var(--color-bg-inset)', color: 'var(--color-text-primary)',
-                    marginBottom: 10,
-                    fontFamily: 'var(--font-mono)',
-                  }}
-                />
-              )}
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10 }}>
-                <span style={{ fontSize: 12, color: 'var(--color-text-secondary)', whiteSpace: 'nowrap' }}>{tr('延迟阈值')}</span>
-                <input
-                  type="number"
-                  min="0"
-                  step="500"
-                  placeholder="0"
-                  value={probeLatencyThreshold}
-                  onChange={(e) => setProbeLatencyThreshold(e.target.value)}
-                  style={{
-                    width: 90, padding: '5px 8px', border: '1px solid var(--color-border)',
-                    borderRadius: 'var(--radius-sm)', fontSize: 12, outline: 'none',
-                    background: 'var(--color-bg-inset)', color: 'var(--color-text-primary)',
-                  }}
-                />
-                <span style={{ fontSize: 11, color: 'var(--color-text-muted)' }}>ms{tr('（响应超过该时间视为不可用，0=不限）')}</span>
-              </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                <button
-                  onClick={() => void handleProbeNow()}
-                  disabled={probing}
-                  className="btn btn-primary"
-                  style={{ fontSize: 12, padding: '6px 16px' }}
-                >
-                  {probing ? <><span className="spinner spinner-sm" style={{ borderTopColor: 'white', borderColor: 'rgba(255,255,255,0.3)' }} /> {tr('探测中...')}</> : tr('立即探测')}
-                </button>
-                {probing && (
-                  <button
-                    onClick={() => { probeAbortRef.current?.abort(); }}
-                    className="btn btn-ghost"
-                    style={{ fontSize: 12, padding: '6px 16px', border: '1px solid var(--color-danger)', color: 'var(--color-danger)' }}
-                  >{tr('停止')}</button>
-                )}
-                <span style={{ fontSize: 11, color: 'var(--color-text-muted)' }}>
-                  {tr('实际探测超时复用「模型探测超时」设置')}
-                </span>
-              </div>
-              {probeLog.length > 0 && (
-                <div style={{
-                  marginTop: 10, padding: '8px 10px',
-                  background: 'var(--color-bg-inset)', border: '1px solid var(--color-border-light)',
-                  borderRadius: 'var(--radius-sm)', fontSize: 11,
-                  fontFamily: 'var(--font-mono)', maxHeight: 200, overflowY: 'auto',
-                  lineHeight: 1.8,
-                }}>
-                  {probeLog.map((entry) => (
-                    <div key={entry.id} style={{ color: entry.color || 'var(--color-text-secondary)' }}>
-                      <span style={{ color: 'var(--color-text-muted)', marginRight: 8 }}>{entry.time}</span>
-                      {entry.text}
-                    </div>
-                  ))}
-                  <div ref={probeLogEndRef} />
-                </div>
-              )}
-              {probeCompleted && brandGroups.length > 0 && (
-                <div style={{ marginTop: 10 }}>
-                  <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6, color: 'var(--color-text-secondary)' }}>{tr('探测后可用模型')}<span style={{ fontWeight: 400, marginLeft: 6, color: 'var(--color-text-muted)' }}>
-                      — {tr('共')} {availableModels.length} {tr('个')}
-                    </span>
-                  </div>
-                  <div style={{ maxHeight: 200, overflowY: 'auto', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-sm)', padding: '4px 0' }}>
-                    {brandGroups.map(([brandName, models]) => (
-                      <div key={brandName}>
-                        <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--color-text-secondary)', padding: '4px 12px', background: 'var(--color-bg-inset)', borderBottom: '1px solid var(--color-border-light)' }}>
-                          {brandName} ({models.length})
-                        </div>
-                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, padding: '6px 12px' }}>
-                          {models.map((model) => {
-                            return (
-                              <span
-                                key={model}
-                                style={{
-                                  fontSize: 11, padding: '2px 7px', borderRadius: 'var(--radius-md)',
-                                  fontFamily: 'var(--font-mono)',
-                                  background: 'color-mix(in srgb, var(--color-success) 12%, transparent)',
-                                  color: 'var(--color-success)',
-                                  border: '1px solid color-mix(in srgb, var(--color-success) 30%, transparent)',
-                                }}
-                              >
-                                {model}
-                              </span>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
 
           <ResponsiveFormGrid>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>

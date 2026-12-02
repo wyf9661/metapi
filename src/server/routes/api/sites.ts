@@ -26,7 +26,6 @@ import {
 } from '../../contracts/siteRoutePayloads.js';
 import { normalizeSiteApiEndpointBaseUrl } from '../../services/siteApiEndpointService.js';
 import { analyzePrimarySiteUrl } from '../../../shared/sitePrimaryUrl.js';
-import { probeSiteModels } from '../../services/modelService.js';
 import {
   isModelDisabledForSite,
   loadSiteDisabledModelsIndex,
@@ -63,10 +62,6 @@ import {
   normalizeBrandIconRequest,
   resolveFaviconSite,
 } from '../../services/iconProxyService.js';
-
-function sseWrite(raw: import('http').ServerResponse, event: string, data: unknown) {
-  try { raw.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); } catch { /* ignore */ }
-}
 
 function normalizeSiteStatus(input: unknown): 'active' | 'disabled' | null {
   if (input === undefined || input === null) return null;
@@ -1263,67 +1258,6 @@ export async function sitesRoutes(app: FastifyInstance) {
 
     return { siteId: id, models };
   });
-
-  // Manually probe site models now (one-shot JSON)
-  app.post<{ Params: { id: string }; Body: unknown }>('/api/sites/:id/probe-now', async (request, reply) => {
-    const id = parseInt(request.params.id);
-    if (Number.isNaN(id)) {
-      return reply.code(400).send({ error: 'Invalid site id' });
-    }
-    const body = request.body as Record<string, unknown> | null;
-    const scope = body?.scope === 'all' ? 'all' : body?.scope === 'single' ? 'single' : undefined;
-    const modelName = typeof body?.modelName === 'string' ? body.modelName.trim() : undefined;
-    const parsedThresholdBody = Number(body?.latencyThresholdMs ?? 0);
-    const latencyThresholdMsBody = Number.isFinite(parsedThresholdBody) && parsedThresholdBody > 0 ? Math.trunc(parsedThresholdBody) : undefined;
-    const result = await probeSiteModels(id, { scope, modelName, latencyThresholdMs: latencyThresholdMsBody });
-    if (!result.success) {
-      return reply.code(422).send({ error: result.error });
-    }
-    return result;
-  });
-
-  // Streaming probe via SSE
-  app.get<{ Params: { id: string }; Querystring: { scope?: string; modelName?: string; latencyThresholdMs?: string } }>(
-    '/api/sites/:id/probe-stream',
-    async (request, reply) => {
-      reply.hijack();
-      reply.raw.writeHead(200, {
-        'Content-Type': 'text/event-stream',
-        'Cache-Control': 'no-cache',
-        'Connection': 'keep-alive',
-      });
-
-      const id = parseInt(request.params.id);
-      if (Number.isNaN(id)) {
-        sseWrite(reply.raw, 'error', { message: 'Invalid site id' });
-        reply.raw.end();
-        return;
-      }
-
-      const q = request.query;
-      const scope = q.scope === 'all' ? 'all' : q.scope === 'single' ? 'single' : undefined;
-      const modelName = q.modelName?.trim() || undefined;
-      const parsedThreshold = parseInt(q.latencyThresholdMs ?? '', 10);
-      const latencyThresholdMs = Number.isFinite(parsedThreshold) && parsedThreshold > 0 ? parsedThreshold : undefined;
-
-      // Propagate client disconnect to the probe worker pool
-      const probeAbort = new AbortController();
-      reply.raw.on('close', () => probeAbort.abort());
-
-      try {
-        const result = await probeSiteModels(id, { scope, modelName, latencyThresholdMs, signal: probeAbort.signal }, (ev) => {
-          sseWrite(reply.raw, ev.type, ev);
-        });
-        if (!probeAbort.signal.aborted) {
-          sseWrite(reply.raw, 'complete', result);
-        }
-      } catch (err) {
-        const errMessage = err instanceof Error ? err.message : String(err);
-        sseWrite(reply.raw, 'error', { message: errMessage || '探测失败' });
-      }
-      reply.raw.end();
-    },
-  );
 
   // Detect platform for a URL
   app.post<{ Body: unknown }>('/api/sites/detect', async (request, reply) => {
