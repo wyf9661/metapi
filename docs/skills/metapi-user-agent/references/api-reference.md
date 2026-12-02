@@ -13,8 +13,6 @@
 - `POST /api/sites/detect` — 检测 URL 的平台类型
 - `GET|PUT /api/sites/:id/disabled-models` — 站点禁用模型
 - `GET /api/sites/:id/available-models` — 站点可用模型
-- `POST /api/sites/:id/probe-now` — 触发站点探测
-- `GET /api/sites/:id/probe-stream` — 探测进度（SSE）
 
 ## 账号
 
