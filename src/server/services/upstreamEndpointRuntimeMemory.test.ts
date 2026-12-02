@@ -142,6 +142,75 @@ describe('endpoint memory requires protocol evidence', () => {
     expect(next[0]).toBe('messages');
   });
 
+  it('never promotes the face a 403 dispatch denial names', () => {
+    // A sub2api group answers 403 "This group does not allow /v1/messages
+    // dispatch" on a face it has closed. The sentence names /v1/messages, so
+    // the generic "the error mentions an endpoint" inference used to promote
+    // messages to preferredEndpoint and unblock it — exactly inverting the
+    // verdict. Measured on a live relay: the next requests led with messages
+    // and every one of them was rejected the same way for the 24h TTL.
+    const write = recordUpstreamEndpointFailure({
+      ...baseInput,
+      endpoint: 'chat',
+      status: 403,
+      errorText: 'This group does not allow /v1/messages dispatch',
+    });
+
+    expect(write).toMatchObject({
+      action: 'failure',
+      endpoint: 'chat',
+      blockedEndpoint: 'chat',
+      preferredEndpoint: null,
+    });
+
+    const next = reordered(['responses', 'chat', 'messages']);
+    expect(next).not.toContain('chat');
+    expect(next[0]).toBe('responses');
+  });
+
+  it('still promotes responses for a codex protocol verdict', () => {
+    // Not a dispatch denial that names a path: this one TELLS the caller which
+    // protocol to use, so the promotion must survive.
+    const write = recordUpstreamEndpointFailure({
+      ...baseInput,
+      endpoint: 'chat',
+      status: 403,
+      errorText: 'codex_requires_responses_protocol: Codex clients may only use the OpenAI Responses protocol (/v1/responses).',
+    });
+
+    expect(write).toMatchObject({
+      action: 'failure',
+      endpoint: 'chat',
+      blockedEndpoint: 'chat',
+      preferredEndpoint: 'responses',
+    });
+
+    const next = reordered(['messages', 'chat', 'responses']);
+    expect(next[0]).toBe('responses');
+  });
+
+  it('still promotes the face a protocol verdict asks for', () => {
+    // The complement of the case above: real guidance ("messages is required")
+    // must keep moving traffic onto the face the relay wants.
+    const write = recordUpstreamEndpointFailure({
+      ...baseInput,
+      endpoint: 'chat',
+      status: 400,
+      errorText: 'messages is required for this model',
+    });
+
+    expect(write).toMatchObject({
+      action: 'failure',
+      endpoint: 'chat',
+      blockedEndpoint: 'chat',
+      preferredEndpoint: 'messages',
+    });
+
+    const next = reordered(['chat', 'messages', 'responses']);
+    expect(next).not.toContain('chat');
+    expect(next[0]).toBe('messages');
+  });
+
   it('leaves responses-only sites untouched when everything is blocked', () => {
     recordUpstreamEndpointFailure({
       ...baseInput,

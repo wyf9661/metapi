@@ -220,6 +220,22 @@ function endpointTransientBlockTtlMs(): number {
   return 0;
 }
 
+/**
+ * A denial that names a concrete dispatch path ("/v1/messages") is the group
+ * closing THAT face. It says nothing about which face the caller should use,
+ * so the path it names must never be promoted.
+ *
+ * Deliberately narrower than isEndpointDispatchDeniedError: a codex policy
+ * verdict ("codex_requires_responses_protocol", "Codex clients may only use the
+ * OpenAI Responses protocol") is also a 403, but it tells the caller where to
+ * go and must keep promoting that face.
+ */
+function denialNamesTheDispatchPath(errorText?: string | null): boolean {
+  const text = String(errorText || '');
+  return /does\s+not\s+allow\s+\/v1\/[a-z0-9/_:-]+\s+dispatch/i.test(text)
+    || /dispatch\s+denied/i.test(text);
+}
+
 function isWafBlockText(errorText?: string | null): boolean {
   const text = String(errorText || '').toLowerCase();
   return (
@@ -449,18 +465,27 @@ export function recordUpstreamEndpointFailure(input: {
   state.blockedUntilMsByEndpoint[input.endpoint] = nowMs + blockTtlMs;
 
   const suggestedEndpoint = inferSuggestedEndpointFromError(input.endpoint, input.errorText);
-  if (suggestedEndpoint && suggestedEndpoint !== input.endpoint) {
-    state.preferredEndpoint = suggestedEndpoint;
+  // A denial that names a dispatch path ("does not allow /v1/messages dispatch")
+  // closes that face; it is not guidance to move onto the path it names. The
+  // generic "the error mentions an endpoint" inference reads it backwards: it
+  // promoted /v1/messages to preferredEndpoint and cleared its block, so the
+  // next requests led with the one face the relay had just refused — for the
+  // whole 24h preference TTL. Verdicts that genuinely say where to go
+  // ("messages is required", "please use /v1/responses", the codex protocol
+  // policy) name no dispatch path and keep promoting that face.
+  const promotableEndpoint = denialNamesTheDispatchPath(input.errorText) ? null : suggestedEndpoint;
+  if (promotableEndpoint && promotableEndpoint !== input.endpoint) {
+    state.preferredEndpoint = promotableEndpoint;
     state.preferredUpdatedAtMs = nowMs;
-    delete state.blockedUntilMsByEndpoint[suggestedEndpoint];
+    delete state.blockedUntilMsByEndpoint[promotableEndpoint];
   }
   return {
     action: 'failure',
     endpoint: input.endpoint,
     blockedEndpoint: input.endpoint,
     preferredEndpoint: (
-      suggestedEndpoint && suggestedEndpoint !== input.endpoint
-        ? suggestedEndpoint
+      promotableEndpoint && promotableEndpoint !== input.endpoint
+        ? promotableEndpoint
         : null
     ),
     stateKey: key,
