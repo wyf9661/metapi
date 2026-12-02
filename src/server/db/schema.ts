@@ -125,6 +125,10 @@ export const siteModelContext = sqliteTable('site_model_context', {
   modelName: text('model_name').notNull(),
   modelNameRaw: text('model_name_raw'),
   contextLimit: integer('context_limit'),
+  // Per-conversation turn cap this site×model enforces (learned from an
+  // upstream "reached N model turns" rejection). Same capability store as the
+  // context window: unknown never excludes, a learned value does.
+  conversationTurnLimit: integer('conversation_turn_limit'),
   source: text('source').notNull().default('error'),
   observedMaxPrompt: integer('observed_max_prompt'),
   note: text('note'),

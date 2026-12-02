@@ -120,3 +120,51 @@ export function resolveRequestContextRequirement(
   const requiredTokens = base + Math.ceil((base * marginPct) / 100);
   return { promptTokens, outputBudgetTokens, requiredTokens };
 }
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null;
+}
+
+/**
+ * Count the assistant replies a downstream request already carries — the
+ * conversation-length sibling of the token estimate.
+ *
+ * Relays that cap a conversation count *model turns*, so this counts assistant
+ * messages only (a tool-call-only assistant message is still a turn; tool
+ * results and user turns are not). Responses-style bodies carry the same
+ * information in `input[]`, where assistant content appears as
+ * `{type:'message', role:'assistant'}` while `function_call` /
+ * `function_call_output` items are not turns of their own.
+ *
+ * Undercounting is the safe direction: the router only skips a site once the
+ * request is at or past the learned cap, so a low count makes it skip a little
+ * later, never earlier.
+ */
+export function countAssistantTurns(body: unknown): number {
+  const record = asRecord(body);
+  if (!record) return 0;
+
+  let turns = 0;
+  const messages = record.messages;
+  if (Array.isArray(messages)) {
+    for (const message of messages) {
+      if (asRecord(message)?.role === 'assistant') turns += 1;
+    }
+  }
+
+  const input = record.input;
+  if (Array.isArray(input)) {
+    for (const item of input) {
+      const entry = asRecord(item);
+      if (!entry) continue;
+      if (String(entry.role ?? '').toLowerCase() !== 'assistant') continue;
+      const type = String(entry.type ?? '').toLowerCase();
+      if (type && type !== 'message') continue;
+      turns += 1;
+    }
+  }
+
+  return turns;
+}

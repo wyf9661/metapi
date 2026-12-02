@@ -364,6 +364,7 @@ function ensureSiteModelContextSchema() {
       model_name text NOT NULL,
       model_name_raw text,
       context_limit integer,
+      conversation_turn_limit integer,
       source text DEFAULT 'error' NOT NULL,
       observed_max_prompt integer,
       note text,
@@ -379,6 +380,11 @@ function ensureSiteModelContextSchema() {
     CREATE INDEX IF NOT EXISTS site_model_context_site_id_idx
     ON site_model_context(site_id);
   `);
+  // Per-conversation turn caps joined the same capability row after the table
+  // shipped: an existing install upgrades in place (idempotent ALTER).
+  if (!tableColumnExists('site_model_context', 'conversation_turn_limit')) {
+    execSqliteLegacyCompat('ALTER TABLE site_model_context ADD COLUMN conversation_turn_limit integer;');
+  }
 }
 
 function ensureSiteStatusSchema() {

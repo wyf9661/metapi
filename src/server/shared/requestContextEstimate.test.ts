@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   IMAGE_TOKEN_ALLOWANCE,
+  countAssistantTurns,
   estimateTextTokens,
   resolveOutputBudgetTokens,
   resolveRequestContextRequirement,
@@ -81,5 +82,47 @@ describe('resolveRequestContextRequirement', () => {
     );
     expect(result.outputBudgetTokens).toBe(4096);
     expect(result.requiredTokens).toBe(result.promptTokens + 4096);
+  });
+});
+
+describe('countAssistantTurns', () => {
+  it('counts assistant messages in a chat body', () => {
+    expect(countAssistantTurns({
+      messages: [
+        { role: 'system', content: 'hi' },
+        { role: 'user', content: 'q1' },
+        { role: 'assistant', content: 'a1' },
+        { role: 'user', content: 'q2' },
+        { role: 'assistant', content: 'a2' },
+      ],
+    })).toBe(2);
+  });
+
+  it('counts assistant turns that only carry tool calls', () => {
+    expect(countAssistantTurns({
+      messages: [
+        { role: 'user', content: 'q' },
+        { role: 'assistant', tool_calls: [{ id: 'c1' }] },
+        { role: 'tool', tool_call_id: 'c1', content: 'ok' },
+        { role: 'assistant', content: 'done' },
+      ],
+    })).toBe(2);
+  });
+
+  it('counts assistant items in a responses-style input array', () => {
+    expect(countAssistantTurns({
+      input: [
+        { type: 'message', role: 'user', content: 'q' },
+        { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'a' }] },
+        { type: 'function_call', name: 'x' },
+        { type: 'function_call_output', output: 'ok' },
+        { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'b' }] },
+      ],
+    })).toBe(2);
+  });
+
+  it('returns 0 when the body carries no conversation', () => {
+    expect(countAssistantTurns({ prompt: 'complete this' })).toBe(0);
+    expect(countAssistantTurns(null)).toBe(0);
   });
 });

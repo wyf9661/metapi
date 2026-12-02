@@ -1,7 +1,7 @@
 ﻿import { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { fetch } from 'undici';
 import { config, resolveProxyStreamIdleTimeoutMs } from '../../config.js';
-import { resolveRequestContextRequirement } from '../../shared/requestContextEstimate.js';
+import { countAssistantTurns, resolveRequestContextRequirement } from '../../shared/requestContextEstimate.js';
 import { tokenRouter } from '../../services/tokenRouter.js';
 import { reportProxyAllFailed, reportTokenExpired } from '../../services/alertService.js';
 import { isTokenExpiredError } from '../../services/alertRules.js';
@@ -53,6 +53,10 @@ export async function completionsProxyRoute(app: FastifyInstance) {
       defaultOutputTokens: config.contextRoutingDefaultOutputTokens,
       marginPct: config.contextRoutingMarginPct,
     });
+  // Conversation length this request already carries: a site whose
+  // learned turn cap is reached answers with a terminal 4xx, so routing
+  // skips it up front (same capability store as the context window).
+  const conversationTurns = countAssistantTurns(body);
     const downstreamPath = '/v1/completions';
     const clientContext = detectDownstreamClientContext({
       downstreamPath,
@@ -89,6 +93,7 @@ export async function completionsProxyRoute(app: FastifyInstance) {
         retryCount,
         forcedChannelId,
         requiredContextTokens: contextRequirement.requiredTokens,
+        ...(conversationTurns > 0 ? { requiredTurns: conversationTurns } : {}),
       });
 
       if (!selected) {

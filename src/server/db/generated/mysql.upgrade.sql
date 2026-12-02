@@ -1,1 +1,1 @@
-ALTER TABLE `proxy_logs` ADD COLUMN `response_model` TEXT;
+ALTER TABLE `site_model_context` ADD COLUMN `conversation_turn_limit` INT;
