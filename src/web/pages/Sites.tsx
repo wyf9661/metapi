@@ -132,10 +132,6 @@ type SiteRow = {
     keys: Array<{ accountId: number; username: string | null; count: number }>;
   } | null;
   createdAt?: string;
-  postRefreshProbeEnabled?: boolean;
-  postRefreshProbeModel?: string | null;
-  postRefreshProbeScope?: string | null;
-  postRefreshProbeLatencyThresholdMs?: number | null;
   apiEndpoints?: Array<{
     id?: number;
     url: string;
@@ -353,10 +349,8 @@ export default function Sites() {
     useSensor(TouchSensor, { activationConstraint: { delay: 180, tolerance: 8 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
   );
-  const [probeEnabled, setProbeEnabled] = useState(false);
   const [probeModel, setProbeModel] = useState('');
   const [probeScope, setProbeScope] = useState<'single' | 'all'>('single');
-  const [probeSaving, setProbeSaving] = useState(false);
   const [probeLatencyThreshold, setProbeLatencyThreshold] = useState('0');
   const [probing, setProbing] = useState(false);
   type ProbeLogEntry = { id: number; time: string; text: string; color?: string };
@@ -635,10 +629,6 @@ export default function Sites() {
     const loadSiteId = site.id;
     loadingModelsSiteIdRef.current = loadSiteId;
     setAvailableModels([]);
-    setProbeEnabled(!!site.postRefreshProbeEnabled);
-    setProbeModel(typeof site.postRefreshProbeModel === 'string' ? site.postRefreshProbeModel : '');
-    setProbeScope(site.postRefreshProbeScope === 'all' ? 'all' : 'single');
-    setProbeLatencyThreshold(String(site.postRefreshProbeLatencyThresholdMs ?? 0));
     setProbeLog([]);
     setProbeCompleted(false);
     probeAbortRef.current?.abort();
@@ -651,29 +641,6 @@ export default function Sites() {
       .catch((err: any) => {
         console.warn('Failed to load site available models:', err?.message || err);
       });
-  };
-
-  const handleSaveProbeSettings = async () => {
-    if (!editor || editor.mode !== 'edit') return;
-    setProbeSaving(true);
-    try {
-      await api.updateSite(editor.editingSiteId, {
-        postRefreshProbeEnabled: probeEnabled,
-        postRefreshProbeModel: String(probeModel ?? '').trim(),
-        postRefreshProbeScope: probeScope,
-        postRefreshProbeLatencyThresholdMs: Math.max(0, parseInt(probeLatencyThreshold, 10) || 0),
-      });
-      setSites((prev) => prev.map((s) => s.id === editor.editingSiteId
-        ? { ...s, postRefreshProbeEnabled: probeEnabled, postRefreshProbeModel: String(probeModel ?? '').trim(), postRefreshProbeScope: probeScope, postRefreshProbeLatencyThresholdMs: Math.max(0, parseInt(probeLatencyThreshold, 10) || 0) }
-        : s,
-      ));
-      toast.success(tr('刷新后探测设置已保存'));
-    } catch (e) {
-      const eMessage = e instanceof Error ? e.message : String(e);
-      toast.error(eMessage || tr('保存失败'));
-    } finally {
-      setProbeSaving(false);
-    }
   };
 
   const handleProbeNow = async () => {
@@ -857,10 +824,6 @@ export default function Sites() {
       protocolProfile: selectedOauthProvider
         ? JSON.stringify({ preferResponses: false, preferMessages: false, requireCodexClient: false, credentialMode: 'auto' })
         : JSON.stringify(form.protocolProfile),
-      postRefreshProbeEnabled: probeEnabled,
-      postRefreshProbeModel: String(probeModel ?? '').trim(),
-      postRefreshProbeScope: probeScope,
-      postRefreshProbeLatencyThresholdMs: Math.max(0, parseInt(probeLatencyThreshold, 10) || 0),
     };
     if (!payload.name || !payload.url) {
       toast.error(tr('请填写站点名称和 URL'));
@@ -1782,24 +1745,15 @@ export default function Sites() {
 
           {isEditing && (
             <div style={{ marginTop: 16, padding: '14px', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-sm)', background: 'var(--color-bg-inset)' }}>
-              <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 8 }}>{tr('刷新后自动测试请求')}</div>
-              <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 10 }}>{tr('开启后，每次自动获取模型列表成功后，会对指定模型发送一次真实测试请求。若判定不可用，自动加入该 key 的禁用列表并重建路由。')}</div>
-              <label style={{ display: 'flex', alignItems: 'flex-start', gap: 10, marginBottom: 10, cursor: 'pointer' }}>
-                <input
-                  type="checkbox"
-                  checked={probeEnabled}
-                  onChange={(e) => setProbeEnabled(e.target.checked)}
-                  style={{ width: 15, height: 15, marginTop: 2, flexShrink: 0 }}
-                />
-                <span style={{ fontSize: 13, color: 'var(--color-text-secondary)' }}>{tr('开启刷新后自动探测')}</span>
-              </label>
-              <div style={{ display: 'flex', gap: 8, marginBottom: 10, flexWrap: 'wrap', opacity: probeEnabled ? 1 : 0.5 }}>
+              <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 8 }}>{tr('手动探测模型可用性')}</div>
+              <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 10 }}>{tr('按需对本站模型发送一次真实测试请求，判定确定不可用的模型会加入该 key 的禁用列表并重建路由。刷新模型列表不会自动探测。')}</div>
+              <div style={{ display: 'flex', gap: 8, marginBottom: 10, flexWrap: 'wrap' }}>
                 {([['single', tr('指定模型')] , ['all', tr('全部模型')]] as const).map(([val, label]) => (
                   <label
                     key={val}
                     style={{
                       display: 'flex', alignItems: 'center', gap: 6,
-                      cursor: probeEnabled ? 'pointer' : 'default',
+                      cursor: 'pointer',
                       padding: '5px 12px', borderRadius: 'var(--radius-sm)', fontSize: 12,
                       border: `1px solid ${probeScope === val ? 'var(--color-primary)' : 'var(--color-border-light)'}`,
                       background: probeScope === val ? 'color-mix(in srgb, var(--color-primary) 8%, transparent)' : 'transparent',
@@ -1812,7 +1766,6 @@ export default function Sites() {
                       value={val}
                       checked={probeScope === val}
                       onChange={() => setProbeScope(val)}
-                      disabled={!probeEnabled}
                       style={{ accentColor: 'var(--color-primary)', width: 13, height: 13 }}
                     />
                     {label}
@@ -1822,15 +1775,14 @@ export default function Sites() {
               {probeScope === 'single' && (
                 <input
                   type="text"
-                  placeholder={tr('探测模型名（留空则自动取第一个发现的模型）')}
+                  placeholder={tr('探测模型名（留空则取第一个已发现模型）')}
                   value={probeModel}
                   onChange={(e) => setProbeModel(e.target.value)}
-                  disabled={!probeEnabled}
                   style={{
                     width: '100%', padding: '6px 10px', border: '1px solid var(--color-border)',
                     borderRadius: 'var(--radius-sm)', fontSize: 12, outline: 'none',
                     background: 'var(--color-bg-inset)', color: 'var(--color-text-primary)',
-                    marginBottom: 10, opacity: probeEnabled ? 1 : 0.5,
+                    marginBottom: 10,
                     fontFamily: 'var(--font-mono)',
                   }}
                 />
@@ -1850,20 +1802,12 @@ export default function Sites() {
                     background: 'var(--color-bg-inset)', color: 'var(--color-text-primary)',
                   }}
                 />
-                <span style={{ fontSize: 11, color: 'var(--color-text-muted)' }}>ms{tr('（响应超过该时间则自动禁用，0=不限）')}</span>
+                <span style={{ fontSize: 11, color: 'var(--color-text-muted)' }}>ms{tr('（响应超过该时间视为不可用，0=不限）')}</span>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
                 <button
-                  onClick={() => void handleSaveProbeSettings()}
-                  disabled={probeSaving || probing}
-                  className="btn btn-ghost"
-                  style={{ fontSize: 12, padding: '6px 16px', border: '1px solid var(--color-border)' }}
-                >
-                  {probeSaving ? <><span className="spinner spinner-sm" /> {tr('保存中...')}</> : tr('保存探测设置')}
-                </button>
-                <button
                   onClick={() => void handleProbeNow()}
-                  disabled={probing || probeSaving}
+                  disabled={probing}
                   className="btn btn-primary"
                   style={{ fontSize: 12, padding: '6px 16px' }}
                 >
@@ -1877,7 +1821,7 @@ export default function Sites() {
                   >{tr('停止')}</button>
                 )}
                 <span style={{ fontSize: 11, color: 'var(--color-text-muted)' }}>
-                  {probeEnabled ? tr('实际探测超时复用「模型探测超时」设置') : tr('当前已关闭')}
+                  {tr('实际探测超时复用「模型探测超时」设置')}
                 </span>
               </div>
               {probeLog.length > 0 && (

@@ -210,3 +210,80 @@ export function isModelDisabledForSite(
   }
   return false;
 }
+export type DisabledModelRow = { id: number; modelName: string };
+
+/**
+ * Disable-clearing policy: a per-key disabled-model row is stale when the model
+ * it names is not in the account's latest discovery *and* the operator did not
+ * enter it by hand.
+ *
+ * Matching mirrors `loadSiteDisabledModelsIndex`: compare both the raw lowercase
+ * form and the prefix-dropped canonical key (keeping the `:free` label, which
+ * the index keeps in a separate set), so `stepfun/step-5-preview` and
+ * `step-5-preview` are the same model while `x:free` and `x` are not.
+ *
+ * Rows with a blank model name are junk and always stale.
+ */
+export function selectStaleDisabledModelIds(
+  rows: readonly DisabledModelRow[],
+  discoveredModelNames: Iterable<string>,
+  manualModelNames: Iterable<string> = [],
+): number[] {
+  const discovered = new Set<string>();
+  for (const name of discoveredModelNames) {
+    const canonical = canonicalLookupKeyPreservingFree(name);
+    if (canonical) discovered.add(canonical);
+  }
+
+  const manual = new Set<string>();
+  for (const name of manualModelNames) {
+    const raw = normalizeRawModelName(name);
+    if (raw) manual.add(raw);
+    const canonical = canonicalLookupKeyPreservingFree(name);
+    if (canonical) manual.add(canonical);
+  }
+
+  const stale: number[] = [];
+  for (const row of rows) {
+    const raw = normalizeRawModelName(row.modelName);
+    const canonical = canonicalLookupKeyPreservingFree(row.modelName);
+    if (!canonical) {
+      stale.push(row.id);
+      continue;
+    }
+    if (discovered.has(canonical)) continue;
+    if (manual.has(raw) || manual.has(canonical)) continue;
+    stale.push(row.id);
+  }
+  return stale;
+}
+
+/**
+ * Delete per-key disabled-model rows whose model disappeared from discovery,
+ * so a model that comes back later is not silently still disabled. Manual
+ * entries are preserved. Returns the number of deleted rows.
+ */
+export async function pruneStaleDisabledModelsForAccount(params: {
+  siteId: number;
+  accountId: number;
+  discoveredModelNames: Iterable<string>;
+  manualModelNames?: Iterable<string>;
+}): Promise<number> {
+  const rows = await db.select({
+    id: schema.siteDisabledModels.id,
+    modelName: schema.siteDisabledModels.modelName,
+  }).from(schema.siteDisabledModels).where(and(
+    eq(schema.siteDisabledModels.siteId, params.siteId),
+    eq(schema.siteDisabledModels.accountId, params.accountId),
+  )).all();
+
+  if (rows.length === 0) return 0;
+
+  const staleIds = selectStaleDisabledModelIds(rows, params.discoveredModelNames, params.manualModelNames);
+  if (staleIds.length === 0) return 0;
+
+  await db.delete(schema.siteDisabledModels)
+    .where(inArray(schema.siteDisabledModels.id, staleIds))
+    .run();
+  return staleIds.length;
+}

@@ -73,6 +73,7 @@ describe('refreshModelsForAccount credential discovery', () => {
     await db.delete(schema.tokenRoutes).run();
     await db.delete(schema.tokenModelAvailability).run();
     await db.delete(schema.modelAvailability).run();
+    await db.delete(schema.siteDisabledModels).run();
     await db.delete(schema.accountTokens).run();
     await db.delete(schema.accounts).run();
     await db.delete(schema.siteApiEndpoints).run();
@@ -131,6 +132,191 @@ describe('refreshModelsForAccount credential discovery', () => {
 
     const tokenRows = await db.select().from(schema.tokenModelAvailability).all();
     expect(tokenRows).toHaveLength(0);
+  });
+
+  it('removes disabled models that disappear from discovery across all enabled credentials', async () => {
+    getApiTokenMock.mockResolvedValue(null);
+    getModelsMock.mockImplementation(async (_baseUrl: string, token: string) => (
+      token === 'sk-managed' ? ['gpt-4.1'] : []
+    ));
+
+    const site = await db.insert(schema.sites).values({
+      name: 'site-disabled-refresh',
+      url: 'https://site-disabled-refresh.example.com',
+      platform: 'new-api',
+      status: 'active',
+    }).returning().get();
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id,
+      username: 'disabled-refresh-user',
+      accessToken: 'session-token',
+      apiToken: null,
+      status: 'active',
+      extraConfig: JSON.stringify({ credentialMode: 'session' }),
+    }).returning().get();
+    await db.insert(schema.accountTokens).values({
+      accountId: account.id,
+      name: 'managed-key',
+      token: 'sk-managed',
+      source: 'manual',
+      enabled: true,
+      isDefault: true,
+      valueStatus: 'ready',
+    }).run();
+    await db.insert(schema.siteDisabledModels).values([
+      { siteId: site.id, accountId: account.id, modelName: 'gpt-4.1' },
+      { siteId: site.id, accountId: account.id, modelName: 'retired-model' },
+    ]).run();
+
+    const result = await refreshModelsForAccount(account.id);
+    expect(result).toMatchObject({ status: 'success', modelCount: 1 });
+    expect(await db.select({ modelName: schema.siteDisabledModels.modelName })
+      .from(schema.siteDisabledModels)
+      .where(eq(schema.siteDisabledModels.accountId, account.id))
+      .all()).toEqual([{ modelName: 'gpt-4.1' }]);
+  });
+
+  it('preserves manual model availability when the discovered manual model is disabled', async () => {
+    getApiTokenMock.mockResolvedValue(null);
+    getModelsMock.mockResolvedValue(['gpt-4.1']);
+
+    const site = await db.insert(schema.sites).values({
+      name: 'site-disabled-manual-model',
+      url: 'https://site-disabled-manual-model.example.com',
+      platform: 'new-api',
+      status: 'active',
+    }).returning().get();
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id,
+      username: 'disabled-manual-user',
+      accessToken: 'session-token',
+      apiToken: null,
+      status: 'active',
+    }).returning().get();
+    await db.insert(schema.modelAvailability).values({
+      accountId: account.id, modelName: 'gpt-4.1', available: true, isManual: true,
+    }).run();
+    await db.insert(schema.siteDisabledModels).values([
+      { siteId: site.id, accountId: account.id, modelName: 'gpt-4.1' },
+      { siteId: site.id, accountId: account.id, modelName: 'retired-model' },
+    ]).run();
+
+    const result = await refreshModelsForAccount(account.id);
+    expect(result).toMatchObject({ status: 'success', modelCount: 1 });
+    expect(await db.select().from(schema.modelAvailability)
+      .where(eq(schema.modelAvailability.accountId, account.id)).all())
+      .toEqual([expect.objectContaining({ modelName: 'gpt-4.1', isManual: true })]);
+    expect(await db.select({ modelName: schema.siteDisabledModels.modelName })
+      .from(schema.siteDisabledModels)
+      .where(eq(schema.siteDisabledModels.accountId, account.id))
+      .all()).toEqual([{ modelName: 'gpt-4.1' }]);
+  });
+
+  it('keeps disabled models when discovery returns only an incomplete account-level list', async () => {
+    getApiTokenMock.mockResolvedValue(null);
+    getModelsMock.mockImplementation(async (_baseUrl: string, token: string) => (
+      token === 'session-token' ? ['gpt-4.1'] : []
+    ));
+
+    const site = await db.insert(schema.sites).values({
+      name: 'site-disabled-incomplete',
+      url: 'https://site-disabled-incomplete.example.com',
+      platform: 'new-api',
+      status: 'active',
+    }).returning().get();
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id,
+      username: 'disabled-incomplete-user',
+      accessToken: 'session-token',
+      apiToken: null,
+      status: 'active',
+      extraConfig: JSON.stringify({ credentialMode: 'session' }),
+    }).returning().get();
+    await db.insert(schema.accountTokens).values({
+      accountId: account.id, name: 'managed-key', token: 'sk-incomplete', source: 'manual',
+      enabled: true, isDefault: true, valueStatus: 'ready',
+    }).run();
+    await db.insert(schema.siteDisabledModels).values([
+      { siteId: site.id, accountId: account.id, modelName: 'gpt-4.1' },
+      { siteId: site.id, accountId: account.id, modelName: 'retired-model' },
+    ]).run();
+
+    const result = await refreshModelsForAccount(account.id);
+    expect(result).toMatchObject({ status: 'success', modelCount: 1 });
+    expect(await db.select({ modelName: schema.siteDisabledModels.modelName })
+      .from(schema.siteDisabledModels)
+      .where(eq(schema.siteDisabledModels.accountId, account.id))
+      .all()).toEqual([{ modelName: 'gpt-4.1' }, { modelName: 'retired-model' }]);
+  });
+
+  it('keeps disabled models when only some credentials fail', async () => {
+    // One key answers, one key errors: the union is incomplete, so a model
+    // missing from it may still exist. Clearing its disable would re-enable a
+    // model that was disabled for a reason (and start billing for it).
+    getApiTokenMock.mockResolvedValue(null);
+    getModelsMock.mockImplementation(async (_baseUrl: string, token: string) => {
+      if (token === 'sk-broken') throw new Error('upstream returned 503');
+      return ['gpt-4.1'];
+    });
+
+    const site = await db.insert(schema.sites).values({
+      name: 'site-disabled-partial-failure',
+      url: 'https://site-disabled-partial-failure.example.com',
+      platform: 'new-api',
+      status: 'active',
+    }).returning().get();
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id,
+      username: 'disabled-partial-user',
+      accessToken: 'session-token',
+      apiToken: null,
+      status: 'active',
+      extraConfig: JSON.stringify({ credentialMode: 'session' }),
+    }).returning().get();
+    await db.insert(schema.accountTokens).values([
+      { accountId: account.id, name: 'broken-key', token: 'sk-broken', source: 'manual', enabled: true, valueStatus: 'ready' },
+      { accountId: account.id, name: 'good-key', token: 'sk-good', source: 'manual', enabled: true, valueStatus: 'ready' },
+    ]).run();
+    await db.insert(schema.siteDisabledModels).values([
+      { siteId: site.id, accountId: account.id, modelName: 'gpt-4.1' },
+      { siteId: site.id, accountId: account.id, modelName: 'retired-model' },
+    ]).run();
+
+    const result = await refreshModelsForAccount(account.id);
+    expect(result).toMatchObject({ status: 'success', modelCount: 1 });
+    expect(await db.select({ modelName: schema.siteDisabledModels.modelName })
+      .from(schema.siteDisabledModels)
+      .where(eq(schema.siteDisabledModels.accountId, account.id))
+      .all()).toEqual([{ modelName: 'gpt-4.1' }, { modelName: 'retired-model' }]);
+  });
+
+  it('keeps disabled models when discovery fails', async () => {
+    getApiTokenMock.mockResolvedValue(null);
+    getModelsMock.mockResolvedValue([]);
+
+    const site = await db.insert(schema.sites).values({
+      name: 'site-disabled-preserve',
+      url: 'https://site-disabled-preserve.example.com',
+      platform: 'new-api',
+      status: 'active',
+    }).returning().get();
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id,
+      username: 'disabled-preserve-user',
+      accessToken: '',
+      apiToken: 'sk-disabled-preserve',
+      status: 'active',
+    }).returning().get();
+    await db.insert(schema.siteDisabledModels).values({
+      siteId: site.id, accountId: account.id, modelName: 'retired-model',
+    }).run();
+
+    const result = await refreshModelsForAccount(account.id);
+    expect(result).toMatchObject({ status: 'failed' });
+    expect(await db.select({ modelName: schema.siteDisabledModels.modelName })
+      .from(schema.siteDisabledModels)
+      .where(eq(schema.siteDisabledModels.accountId, account.id))
+      .all()).toEqual([{ modelName: 'retired-model' }]);
   });
 
   it('passes the Codex fingerprint into model discovery calls on codex-gated platforms', async () => {

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   isModelDisabledForSite,
   canonicalLookupKeyPreservingFree,
+  selectStaleDisabledModelIds,
   type SiteDisabledModelsIndex,
 } from './siteDisabledModels.js';
 
@@ -151,5 +152,42 @@ describe('isModelDisabledForSite', () => {
     expect(isModelDisabledForSite(index, 302, freeKey, 359)).toBe(false);
     // The exact non-free entry stays blocked.
     expect(isModelDisabledForSite(index, 302, 'stepfun/step-5-preview', 359)).toBe(true);
+  });
+});
+
+describe('selectStaleDisabledModelIds', () => {
+  const rows = (...names: string[]) => names.map((modelName, i) => ({ id: i + 1, modelName }));
+
+  it('drops a disabled row whose model is gone from discovery', () => {
+    expect(selectStaleDisabledModelIds(rows('gpt-4.1', 'retired-model'), ['gpt-4.1'])).toEqual([2]);
+  });
+
+  it('keeps a row that discovery still lists under a different provider prefix', () => {
+    // Discovery reports the bare id, the disable was written with the relay alias.
+    expect(selectStaleDisabledModelIds(rows('stepfun/step-5-preview'), ['step-5-preview'])).toEqual([]);
+    expect(selectStaleDisabledModelIds(rows('step-5-preview'), ['stepfun/step-5-preview'])).toEqual([]);
+  });
+
+  it('treats a free variant and its non-free sibling as different models', () => {
+    // A disable on x:free must not be cleared by discovering plain x.
+    expect(selectStaleDisabledModelIds(rows('m:free'), ['m'])).toEqual([1]);
+    expect(selectStaleDisabledModelIds(rows('m:free'), ['m:free'])).toEqual([]);
+    expect(selectStaleDisabledModelIds(rows('m'), ['m:free'])).toEqual([1]);
+  });
+
+  it('never clears rows for the operator manual entries', () => {
+    // manualModelNames carries lowercase raw names; match on both raw and canonical.
+    expect(selectStaleDisabledModelIds(rows('gpt-4.1', 'retired'), ['other'], ['gpt-4.1'])).toEqual([2]);
+    expect(selectStaleDisabledModelIds(rows('stepfun/step-5-preview'), ['other'], ['StepFun/Step-5-Preview'])).toEqual([]);
+  });
+
+  it('drops junk rows with a blank model name and tolerates whitespace', () => {
+    expect(selectStaleDisabledModelIds(rows('', '   ', '  gpt-4.1  '), ['gpt-4.1'])).toEqual([1, 2]);
+  });
+
+  it('keeps everything when discovery reports nothing at all', () => {
+    // Callers guard on a trustworthy (non-empty) discovery; the selector itself
+    // stays truthful: an empty list means every row is stale.
+    expect(selectStaleDisabledModelIds(rows('a', 'b'), [])).toEqual([1, 2]);
   });
 });

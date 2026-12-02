@@ -11,6 +11,9 @@ tmp/*
 !tmp/.gitkeep
 .worktrees/
 
+# Local audit notes / scratch work (never shipped)
+/.local/
+
 # Local desktop/debug artifacts
 /.tmp-*
 /main.js

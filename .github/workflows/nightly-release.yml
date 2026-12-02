@@ -76,7 +76,13 @@ jobs:
             runner: windows-latest
             artifactLabel: windows-x64
           - platform: mac-arm64
-            runner: macos-15
+            # macos-15 (Apple Silicon) runners are scarce: on 2026-10-28 the job
+            # sat queued and was cancelled while the Intel label ran fine.
+            # electron-builder cross-builds the arm64 bundle on Intel and
+            # verifyMacArchitecture.mjs checks the real arch afterwards, so use
+            # the reliably available Intel image. Do NOT drop this entry: Apple
+            # Silicon users have no other package (x64 only runs under Rosetta).
+            runner: macos-15-intel
             artifactLabel: mac-arm64
             packageCommand: npx electron-builder --config electron-builder.yml --publish never --mac --arm64
             expectedMacArch: arm64
