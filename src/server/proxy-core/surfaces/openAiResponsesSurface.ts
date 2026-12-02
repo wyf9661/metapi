@@ -1,7 +1,7 @@
 import { TextDecoder } from 'node:util';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { config, resolveProxyStreamIdleTimeoutMs } from '../../config.js';
-import { resolveRequestContextRequirement } from '../../shared/requestContextEstimate.js';
+import { countAssistantTurns, resolveRequestContextRequirement } from '../../shared/requestContextEstimate.js';
 import { reportProxyAllFailed } from '../../services/alertService.js';
 import { hasProxyUsagePayload, mergeProxyUsage, parseProxyUsage } from '../../services/proxyUsageParser.js';
 import { openAiResponsesTransformer } from '../../transformers/openai/responses/index.js';
@@ -177,6 +177,10 @@ export async function handleOpenAiResponsesSurfaceRequest(
       defaultOutputTokens: config.contextRoutingDefaultOutputTokens,
       marginPct: config.contextRoutingMarginPct,
     });
+  // Conversation length this request already carries: a site whose
+  // learned turn cap is reached answers with a terminal 4xx, so routing
+  // skips it up front (same capability store as the context window).
+  const conversationTurns = countAssistantTurns(request.body);
     let maxRetries = getProxyMaxChannelRetries();
   let failoverBudgetMs = 0;
   try {
@@ -461,6 +465,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
         forcedChannelId,
         downstreamApiKeyId,
         requiredContextTokens: contextRequirement.requiredTokens,
+        ...(conversationTurns > 0 ? { requiredTurns: conversationTurns } : {}),
       });
       inPlaceRetryChannel = null;
 

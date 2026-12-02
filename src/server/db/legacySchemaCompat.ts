@@ -70,6 +70,7 @@ const BOOTSTRAP_OWNED_LEGACY_COLUMNS = [
   'proxy_logs.client_confidence',
   'proxy_logs.downstream_api_key_id',
   'proxy_logs.token_id',
+  'site_model_context.conversation_turn_limit',
 ];
 
 const BOOTSTRAP_OWNED_LEGACY_INDEXES = [

@@ -1,5 +1,7 @@
 /**
- * Per-site × model effective context capability.
+ * Per-site × model effective capability: context window AND per-conversation
+ * turn cap. Both are the same shape of fact — "what this site really allows
+ * for this model" — learned the same way and consumed the same way by routing.
  *
  * Same model can have different context windows per upstream site (a relay
  * may cap/reduce a model below its nominal window). This service learns each
@@ -21,6 +23,7 @@ import { and, eq } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
 import { canonicalizeModelName } from '../shared/modelCanonicalization.js';
 import { detectContextOverflow } from '../shared/upstreamContextSignals.js';
+import { detectConversationTurnCap } from '../shared/conversationTurnSignals.js';
 
 export type SiteModelContextSource = 'error' | 'usage' | 'manual';
 
@@ -32,6 +35,8 @@ export type SiteModelContextEntry = {
   modelNameRaw: string | null;
   /** Known effective context limit; null = unknown (usage-only evidence). */
   contextLimit: number | null;
+  /** Known per-conversation turn cap; null = unknown. */
+  conversationTurnLimit: number | null;
   source: SiteModelContextSource;
   /** Largest prompt this site has successfully processed for the model. */
   observedMaxPrompt: number | null;
@@ -61,6 +66,7 @@ function toEntry(row: typeof schema.siteModelContext.$inferSelect): SiteModelCon
     modelName: String(row.modelName),
     modelNameRaw: row.modelNameRaw ?? null,
     contextLimit: typeof row.contextLimit === 'number' ? row.contextLimit : null,
+    conversationTurnLimit: typeof row.conversationTurnLimit === 'number' ? row.conversationTurnLimit : null,
     source: (row.source === 'manual' || row.source === 'usage') ? row.source : 'error',
     observedMaxPrompt: typeof row.observedMaxPrompt === 'number' ? row.observedMaxPrompt : null,
     updatedAt: row.updatedAt ?? null,
@@ -149,6 +155,43 @@ export function lookupSiteContextLimitForNames(
 }
 
 /**
+ * Known per-conversation turn cap across candidate spellings for one site: the
+ * MINIMUM of every known cap (conservative — if any alias is known tighter,
+ * that wins). Returns null when nothing is known (unknown ≠ over the limit).
+ */
+export function lookupSiteConversationTurnLimit(
+  siteId: number | null | undefined,
+  modelNames: Array<string | null | undefined>,
+): {
+  cap: number;
+  matchedName: string;
+  source: SiteModelContextSource;
+} | null {
+  let best: {
+    cap: number;
+    matchedName: string;
+    source: SiteModelContextSource;
+  } | null = null;
+  const seen = new Set<string>();
+  for (const name of modelNames) {
+    const key = normalizeContextModelKey(name);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    const entry = cache.get(entryKey(Number(siteId), key));
+    const cap = entry?.conversationTurnLimit ?? null;
+    if (cap == null || cap <= 0) continue;
+    if (!best || cap < best.cap) {
+      best = {
+        cap,
+        matchedName: name ? String(name) : key,
+        source: entry!.source,
+      };
+    }
+  }
+  return best;
+}
+
+/**
  * Largest input (usage.prompt_tokens) this site×model has ever successfully
  * served — a proven lower bound, not a cap. Shown in the marketplace while no
  * overflow has pinned the real limit; never used by routing exclusion.
@@ -185,6 +228,7 @@ export function listSiteContextEntriesForSite(siteId: number): SiteModelContextE
 type UpsertPatch = {
   modelNameRaw?: string | null;
   contextLimit?: number | null;
+  conversationTurnLimit?: number | null;
   source?: SiteModelContextSource;
   observedMaxPrompt?: number | null;
   note?: string | null;
@@ -214,12 +258,16 @@ async function upsertEntry(
     const nextRaw = patch.modelNameRaw !== undefined ? patch.modelNameRaw : (existing?.modelNameRaw ?? null);
     const nextSource = patch.source ?? existing?.source ?? 'error';
     const nextObserved = patch.observedMaxPrompt !== undefined ? patch.observedMaxPrompt : (existing?.observedMaxPrompt ?? null);
+    const nextTurnLimit = patch.conversationTurnLimit !== undefined
+      ? patch.conversationTurnLimit
+      : (existing?.conversationTurnLimit ?? null);
     try {
       await db.insert(schema.siteModelContext).values({
         siteId: normalizedSiteId,
         modelName: modelKey,
         modelNameRaw: nextRaw,
         contextLimit: nextContextLimit,
+        conversationTurnLimit: nextTurnLimit,
         source: nextSource,
         observedMaxPrompt: nextObserved,
         note: patch.note ?? null,
@@ -230,6 +278,7 @@ async function upsertEntry(
         set: {
           modelNameRaw: nextRaw,
           contextLimit: nextContextLimit,
+          conversationTurnLimit: nextTurnLimit,
           source: nextSource,
           observedMaxPrompt: nextObserved,
           updatedAt: now,
@@ -240,6 +289,7 @@ async function upsertEntry(
         modelName: modelKey,
         modelNameRaw: nextRaw,
         contextLimit: nextContextLimit,
+        conversationTurnLimit: nextTurnLimit,
         source: nextSource,
         observedMaxPrompt: nextObserved,
         updatedAt: now,
@@ -280,6 +330,41 @@ export async function observeContextOverflowFailure(input: {
     };
   });
   return limit;
+}
+
+/**
+ * Runtime learning from an upstream turn-cap rejection. Returns the parsed cap
+ * when the failure quoted one, else null.
+ *
+ * The cap is only ever LOWERED: a relay that once refused at 105 turns may be
+ * raised by the operator later, but an automatic observation must never relax a
+ * tighter value another sighting already pinned.
+ */
+export async function observeConversationTurnCapFailure(input: {
+  siteId: number | null | undefined;
+  modelName: string | null | undefined;
+  status: number;
+  errorText: string | null | undefined;
+}): Promise<number | null> {
+  const cap = detectConversationTurnCap(input.status, input.errorText);
+  if (cap == null) return null;
+  const siteId = Math.trunc(Number(input.siteId) || 0);
+  const modelKey = normalizeContextModelKey(input.modelName);
+  if (siteId <= 0 || !modelKey) return null;
+  await upsertEntry(siteId, modelKey, (existing) => {
+    const nextCap = existing?.conversationTurnLimit != null
+      ? Math.min(existing.conversationTurnLimit, cap)
+      : cap;
+    if (existing && nextCap === existing.conversationTurnLimit) return null;
+    return {
+      modelNameRaw: String(input.modelName || '') || null,
+      conversationTurnLimit: nextCap,
+      // Keep an existing manual/usage source; a turn-cap sighting is 'error'
+      // evidence for the row when nothing else pinned it.
+      source: existing?.source ?? 'error',
+    };
+  });
+  return cap;
 }
 
 /** Lower-bound evidence from a successful request (never creates a limit). */

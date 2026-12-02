@@ -6,6 +6,8 @@ import {
   listSiteContextEntriesForSite,
   lookupSiteContextLimitForNames,
   lookupSiteContextObservedMaxPrompt,
+  lookupSiteConversationTurnLimit,
+  observeConversationTurnCapFailure,
   normalizeContextModelKey,
   observeContextOverflowFailure,
   observeSuccessfulPromptUsage,
@@ -59,6 +61,7 @@ function seedRow(input: {
   siteId: number;
   modelName: string;
   contextLimit?: number | null;
+  conversationTurnLimit?: number | null;
   source?: string;
   observedMaxPrompt?: number | null;
 }) {
@@ -68,6 +71,7 @@ function seedRow(input: {
     modelName: input.modelName,
     modelNameRaw: input.modelName,
     contextLimit: input.contextLimit ?? null,
+    conversationTurnLimit: input.conversationTurnLimit ?? null,
     source: input.source ?? 'error',
     observedMaxPrompt: input.observedMaxPrompt ?? null,
     note: null,
@@ -228,5 +232,65 @@ describe('manual pin and delete', () => {
     const removed = await deleteSiteContextEntry(6, 'model-h');
     expect(removed).toBe(true);
     expect(lookupSiteContextLimitForNames(6, ['model-h'])).toBeNull();
+  });
+});
+
+describe('per-conversation turn cap', () => {
+  it('learns the cap from an upstream turn rejection and reports the tightest alias', async () => {
+    await ensureSiteContextCapabilityLoaded();
+    await observeConversationTurnCapFailure({
+      siteId: 11,
+      modelName: 'model-t1',
+      status: 400,
+      errorText: '当前会话模型已回复 105 轮，达到上限。This conversation has reached 105 model turns.',
+    });
+    expect(lookupSiteConversationTurnLimit(11, ['model-t1'])).toEqual({
+      cap: 105,
+      matchedName: 'model-t1',
+      source: 'error',
+    });
+
+    // A second sighting that quotes a TIGHTER cap wins.
+    await observeConversationTurnCapFailure({
+      siteId: 11,
+      modelName: 'model-t1',
+      status: 400,
+      errorText: 'Maximum of 40 turns per conversation exceeded.',
+    });
+    expect(lookupSiteConversationTurnLimit(11, ['model-t1'])?.cap).toBe(40);
+
+    // A looser sighting never relaxes an already-tight cap.
+    await observeConversationTurnCapFailure({
+      siteId: 11,
+      modelName: 'model-t1',
+      status: 400,
+      errorText: 'This conversation has reached 200 model turns.',
+    });
+    expect(lookupSiteConversationTurnLimit(11, ['model-t1'])?.cap).toBe(40);
+  });
+
+  it('learns nothing from a failure that quotes no turn cap', async () => {
+    await ensureSiteContextCapabilityLoaded();
+    expect(await observeConversationTurnCapFailure({
+      siteId: 12,
+      modelName: 'model-t2',
+      status: 400,
+      errorText: 'Invalid request',
+    })).toBeNull();
+    expect(lookupSiteConversationTurnLimit(12, ['model-t2'])).toBeNull();
+  });
+
+  it('keeps the context window untouched when only a turn cap is learned', async () => {
+    seedRow({ siteId: 13, modelName: 'model-t3', contextLimit: 128_000 });
+    await ensureSiteContextCapabilityLoaded();
+    await observeConversationTurnCapFailure({
+      siteId: 13,
+      modelName: 'model-t3',
+      status: 400,
+      errorText: 'This conversation has reached 64 model turns.',
+    });
+
+    expect(lookupSiteContextLimitForNames(13, ['model-t3'])?.limit).toBe(128_000);
+    expect(lookupSiteConversationTurnLimit(13, ['model-t3'])?.cap).toBe(64);
   });
 });
