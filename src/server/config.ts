@@ -280,6 +280,11 @@ export function buildConfig(env: NodeJS.ProcessEnv) {
     // deployments are unaffected until an operator sets CORS_ORIGINS.
     corsOrigins: parseCsvList(env.CORS_ORIGINS),
     proxyEmptyContentFailEnabled: parseBoolean(env.PROXY_EMPTY_CONTENT_FAIL, false),
+    // A relay can answer `200 + finish_reason=stop + tool_calls=[]` while the model
+    // printed the call as text (DSML residue). The markup is always stripped; this flag
+    // additionally fails the attempt so the channel is penalized instead of the client
+    // being told the turn finished normally.
+    proxyLeakedToolCallFailEnabled: parseBoolean(env.PROXY_LEAKED_TOOL_CALL_FAIL, true),
     codexResponsesWebsocketBeta: parseOptionalSecret(env.CODEX_RESPONSES_WEBSOCKET_BETA) || 'responses_websockets=2026-02-06',
     codexHeaderDefaults: {
       userAgent: parseOptionalSecret(env.CODEX_HEADER_DEFAULTS_USER_AGENT),

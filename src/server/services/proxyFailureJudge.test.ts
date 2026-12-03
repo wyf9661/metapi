@@ -289,3 +289,97 @@ describe('detectProxyFailure (malformed tool call arguments)', () => {
     expect(detectProxyFailure({ rawText, usage: { completionTokens: 12 } })).toBeNull();
   });
 });
+
+describe('detectProxyFailure (a tool call printed as text)', () => {
+  const BAR = '\uff5c\uff5c';
+  const originalLeakFail = config.proxyLeakedToolCallFailEnabled;
+
+  afterEach(() => {
+    config.proxyLeakedToolCallFailEnabled = originalLeakFail;
+  });
+
+  function residueTail() {
+    return `Let me check counts.</${BAR}DSML${BAR} parameter>\n</${BAR}DSML${BAR} invoke>\n</${BAR}DSML${BAR} calls>`;
+  }
+
+  it('flags the production shape: prose plus closing tags, no tool_calls', () => {
+    config.proxyLeakedToolCallFailEnabled = true;
+    const rawText = JSON.stringify({
+      id: 'chatcmpl_leak',
+      choices: [{
+        index: 0,
+        message: { role: 'assistant', content: residueTail() },
+        finish_reason: 'stop',
+      }],
+      usage: { prompt_tokens: 9000, completion_tokens: 693, total_tokens: 9693 },
+    });
+
+    expect(detectProxyFailure({
+      rawText,
+      usage: { promptTokens: 9000, completionTokens: 693 },
+    })).toMatchObject({
+      status: 502,
+      reason: 'Upstream printed a tool call instead of emitting it',
+    });
+  });
+
+  it('flags the same shape inside an SSE stream', () => {
+    config.proxyLeakedToolCallFailEnabled = true;
+    const frame = JSON.stringify({
+      id: 'x',
+      choices: [{ index: 0, delta: { content: residueTail() }, finish_reason: 'stop' }],
+    });
+    const rawText = [`data: ${frame}`, '', 'data: [DONE]', ''].join('\n');
+
+    expect(detectProxyFailure({ rawText, usage: { completionTokens: 693 } })).toMatchObject({
+      status: 502,
+    });
+  });
+
+  it('does not flag a real structured tool call next to the prose', () => {
+    config.proxyLeakedToolCallFailEnabled = true;
+    const rawText = JSON.stringify({
+      id: 'chatcmpl_ok',
+      choices: [{
+        index: 0,
+        message: {
+          role: 'assistant',
+          content: '',
+          tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'terminal', arguments: '{"command":"ls"}' } }],
+        },
+        finish_reason: 'tool_calls',
+      }],
+    });
+
+    expect(detectProxyFailure({ rawText, usage: { completionTokens: 12 } })).toBeNull();
+  });
+
+  it('does not flag prose that merely contains comparison operators', () => {
+    config.proxyLeakedToolCallFailEnabled = true;
+    const rawText = JSON.stringify({
+      id: 'chatcmpl_plain',
+      choices: [{
+        index: 0,
+        message: { role: 'assistant', content: 'if (a < b) return "<div>x</div>";' },
+        finish_reason: 'stop',
+      }],
+    });
+
+    expect(detectProxyFailure({ rawText, usage: { completionTokens: 20 } })).toBeNull();
+  });
+
+  it('respects the gate switch', () => {
+    config.proxyLeakedToolCallFailEnabled = false;
+    const rawText = JSON.stringify({
+      id: 'chatcmpl_leak_off',
+      choices: [{
+        index: 0,
+        message: { role: 'assistant', content: residueTail() },
+        finish_reason: 'stop',
+      }],
+      usage: { completion_tokens: 693 },
+    });
+
+    expect(detectProxyFailure({ rawText, usage: { completionTokens: 693 } })).toBeNull();
+  });
+});

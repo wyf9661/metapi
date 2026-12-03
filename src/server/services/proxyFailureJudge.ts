@@ -1,6 +1,7 @@
 import { config } from '../config.js';
 import { pullSseDataEvents } from './proxyUsageParser.js';
 import { hasMalformedToolCallArguments } from '../transformers/shared/toolCallAssembler.js';
+import { hasLeakedToolCallText } from '../transformers/shared/leakedToolCallText.js';
 
 type FailureResult = {
   status: number;
@@ -206,6 +207,73 @@ function collectToolCallArguments(payload: unknown, slots: Map<string, string>):
   }
 }
 
+function collectMessageContentText(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (!Array.isArray(value)) return '';
+  let text = '';
+  for (const part of value) {
+    if (!isRecord(part)) continue;
+    const type = String((part as any).type || '').toLowerCase();
+    if (type === 'reasoning' || type === 'thinking') continue;
+    if (typeof (part as any).text === 'string') text += (part as any).text;
+    else if (typeof (part as any).output_text === 'string') text += (part as any).output_text;
+    else if (typeof (part as any).content === 'string') text += (part as any).content;
+  }
+  return text;
+}
+
+/**
+ * A relay can answer a `tools` request with the call printed inside `content`: DSML markup
+ * (full-width bars), the hybrid XML/DSML spelling, or the closing-tag residue left after it
+ * swallowed the opening tags. `tool_calls` stays empty and `finish_reason` is `stop`, so the
+ * client sees prose, finds no call, and ends the turn with nothing to run.
+ *
+ * Only the absence of a structured call makes this a leak: a model that emits both is
+ * leaving a note next to a real call, and the real call wins.
+ */
+function detectLeakedToolCallText(rawText: string): boolean {
+  const text = typeof rawText === 'string' ? rawText : '';
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  const payloads: unknown[] = [];
+  try {
+    payloads.push(JSON.parse(trimmed));
+  } catch {
+    const pulled = pullSseDataEvents(text);
+    for (const event of pulled.events) {
+      const payload = event.trim();
+      if (!payload || payload === '[DONE]') continue;
+      try {
+        payloads.push(JSON.parse(payload));
+      } catch {
+        // Non-JSON event frame: no content to read.
+      }
+    }
+  }
+  if (payloads.length === 0) return false;
+
+  let content = '';
+  let hasStructuredToolCall = false;
+  for (const payload of payloads) {
+    if (!isRecord(payload)) continue;
+    const obj = payload as any;
+    if (hasToolCallLike(obj.tool_calls)) hasStructuredToolCall = true;
+    if (hasToolCallLike(obj.message?.tool_calls)) hasStructuredToolCall = true;
+    for (const choice of Array.isArray(obj.choices) ? obj.choices : []) {
+      if (!isRecord(choice)) continue;
+      const message = isRecord((choice as any).message) ? (choice as any).message : {};
+      const delta = isRecord((choice as any).delta) ? (choice as any).delta : {};
+      if (hasToolCallLike((message as any).tool_calls) || hasToolCallLike((delta as any).tool_calls)) {
+        hasStructuredToolCall = true;
+      }
+      content += collectMessageContentText((message as any).content);
+      content += collectMessageContentText((delta as any).content);
+    }
+  }
+  if (hasStructuredToolCall) return false;
+  return hasLeakedToolCallText(content);
+}
+
 function detectHasMalformedToolCall(rawText: string): boolean {
   const text = typeof rawText === 'string' ? rawText : '';
   const trimmed = text.trim();
@@ -334,6 +402,19 @@ export function detectProxyFailure(input: {
       return {
         status: 502,
         reason: 'Upstream returned malformed tool call arguments',
+      };
+    }
+  }
+
+  // The markup is stripped by the transformers either way; failing the attempt is what
+  // stops the client from being told a truncated turn completed. Kept outside the
+  // empty-content gate because the body here is not empty — the prose is real, only the
+  // call is missing.
+  if (config.proxyLeakedToolCallFailEnabled && !input.downstreamAborted) {
+    if (detectLeakedToolCallText(rawText)) {
+      return {
+        status: 502,
+        reason: 'Upstream printed a tool call instead of emitting it',
       };
     }
   }
