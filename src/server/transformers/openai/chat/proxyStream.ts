@@ -8,7 +8,17 @@ import {
 } from './responseBridge.js';
 import { openAiChatStream } from './streamBridge.js';
 import { hasMalformedToolCallArguments } from '../../shared/toolCallAssembler.js';
+import {
+  createLeakedToolCallStreamFilter,
+  hasLeakedToolCallText,
+  stripLeakedToolCallMarkup,
+  type LeakedToolCall,
+} from '../../shared/leakedToolCallText.js';
 import { config, resolveProxyStreamIdleTimeoutMs } from '../../../config.js';
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
 
 type StreamReader = {
   read(): Promise<{ done: boolean; value?: Uint8Array }>;
@@ -59,6 +69,73 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
   let terminalNormalizedFinal: ReturnType<typeof normalizeOpenAiChatFinalToNormalized> | null = null;
   let forwardedDownstreamOutput = false;
   const pendingWrites: string[] = [];
+
+  // A relay that swallows the opening tags leaves only residue; the filter keeps that off
+  // the wire and hands back a complete block when one is still parseable.
+  const leakedToolCallFilter = createLeakedToolCallStreamFilter();
+  let sawLeakedToolCallMarkup = false;
+  let nextLeakedToolCallIndex = 0;
+
+  const emitRecoveredToolCalls = (calls: LeakedToolCall[]) => {
+    if (calls.length <= 0) return;
+    const deltas = calls.map((call) => ({
+      index: nextLeakedToolCallIndex++,
+      id: call.id,
+      name: call.name,
+      argumentsDelta: call.arguments,
+    }));
+    const recoveredEvent = {
+      toolCallDeltas: deltas,
+      finishReason: 'tool_calls',
+      choiceEvents: [{ index: 0, toolCallDeltas: deltas, finishReason: 'tool_calls' }],
+    } as any;
+    if (chatAggregateState) applyOpenAiChatStreamEvent(chatAggregateState, recoveredEvent);
+    emitLines(
+      downstreamTransformer.serializeStreamEvent(recoveredEvent, streamContext, claudeContext),
+      { meaningful: true },
+    );
+  };
+
+  /**
+   * Keep leaked DSML markup out of the downstream delta and turn a parseable block back
+   * into a structured call. Returns nothing: the event is mutated in place, which is also
+   * what the aggregate and the serializer read.
+   */
+  const applyLeakedToolCallFilter = (event: unknown) => {
+    if (input.downstreamFormat !== 'openai' || !isRecord(event)) return;
+    const record = event as Record<string, any>;
+    const primary: string = typeof record.contentDelta === 'string'
+      ? record.contentDelta
+      : (Array.isArray(record.choiceEvents) && typeof record.choiceEvents[0]?.contentDelta === 'string'
+        ? record.choiceEvents[0].contentDelta
+        : '');
+    if (!primary) return;
+
+    if (hasLeakedToolCallText(primary)) sawLeakedToolCallMarkup = true;
+    const filtered = leakedToolCallFilter.push(primary);
+    const nextText = filtered.text;
+
+    if (typeof record.contentDelta === 'string' && record.contentDelta === primary) {
+      record.contentDelta = nextText;
+    }
+    if (Array.isArray(record.choiceEvents)) {
+      record.choiceEvents.forEach((choiceEvent: any, index: number) => {
+        if (!isRecord(choiceEvent)) return;
+        if (index === 0 && choiceEvent.contentDelta === primary) {
+          choiceEvent.contentDelta = nextText;
+          return;
+        }
+        // Only the primary choice goes through the stateful filter; a sibling choice is a
+        // separate content channel, so residue there is stripped without recovery.
+        if (typeof choiceEvent.contentDelta === 'string') {
+          if (hasLeakedToolCallText(choiceEvent.contentDelta)) sawLeakedToolCallMarkup = true;
+          choiceEvent.contentDelta = stripLeakedToolCallMarkup(choiceEvent.contentDelta);
+        }
+      });
+    }
+
+    if (filtered.calls.length > 0) emitRecoveredToolCalls(filtered.calls);
+  };
 
   const extractFailureMessage = (payload: unknown, fallback = 'upstream stream failed'): string => {
     if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
@@ -227,9 +304,39 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
     return hasMalformedToolCallArguments(values);
   };
 
+  const hasLeakedChatToolCallOutput = (): boolean => {
+    if (input.downstreamFormat !== 'openai') return false;
+    if (!sawLeakedToolCallMarkup) return false;
+    // A real call wins: the model sometimes narrates alongside a structured tool_calls
+    // entry, and that is not a leak.
+    if (chatAggregateState) {
+      for (const choice of chatAggregateState.choices.values()) {
+        if (choice.toolCalls.some((item) => item.id || item.name || item.arguments)) return false;
+      }
+    }
+    return true;
+  };
+
   const finalize = () => {
     if (finalized) return;
     finalized = true;
+
+    // Residue still held by the filter must never reach the client, and a block that only
+    // completed at EOF still has to become a structured call.
+    const leakedTail = leakedToolCallFilter.flush();
+    if (leakedTail.text) {
+      emitRecoveredToolCalls(leakedTail.calls);
+      emitLines(
+        downstreamTransformer.serializeStreamEvent(
+          { contentDelta: leakedTail.text } as any,
+          streamContext,
+          claudeContext,
+        ),
+        { meaningful: true },
+      );
+    } else if (leakedTail.calls.length > 0) {
+      emitRecoveredToolCalls(leakedTail.calls);
+    }
 
     if (shouldFailEmptyChatCompletion()) {
       // Reasoning-only + finish_reason=length means the thinking chain ate the
@@ -268,6 +375,22 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
           message,
         },
       }, message);
+      return;
+    }
+
+    if (config.proxyLeakedToolCallFailEnabled && hasLeakedChatToolCallOutput()) {
+      // The prose was already delivered, so the attempt cannot fail over anymore: record
+      // the failure (the channel is penalized) and close the stream normally so the
+      // client's session survives instead of seeing a truncated SSE.
+      const message = 'Upstream printed a tool call instead of emitting it';
+      markFailed({
+        error: {
+          message,
+        },
+      }, message);
+      if (forwardedDownstreamOutput) {
+        emitLines(downstreamTransformer.serializeDone(streamContext, claudeContext), { force: true });
+      }
       return;
     }
 
@@ -358,6 +481,7 @@ export function createChatProxyStreamSession(input: ChatProxyStreamSessionInput)
         markFailed(parsedPayload);
       }
       const normalizedEvent = downstreamTransformer.transformStreamEvent(parsedPayload, streamContext, input.modelName);
+      applyLeakedToolCallFilter(normalizedEvent);
       if (input.downstreamFormat === 'openai' && chatAggregateState) {
         applyOpenAiChatStreamEvent(chatAggregateState, normalizedEvent);
       }

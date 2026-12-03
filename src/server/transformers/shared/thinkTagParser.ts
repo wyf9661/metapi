@@ -3,8 +3,10 @@ export type ThinkTagParserState = {
   pending: string;
 };
 
-const OPEN_TAG = '<think>';
-const CLOSE_TAG = '</think>';
+// ` thinking` and `<thinking>` are the same idea spelled by different upstreams; both
+// have to be recognised or the reasoning chain leaks into the answer as ordinary prose.
+const OPEN_TAGS = ['<think>', '<thinking>'] as const;
+const CLOSE_TAGS = ['</think>', '</thinking>'] as const;
 
 function trailingPrefixLength(value: string, prefix: string): number {
   const maxLength = Math.min(value.length, prefix.length - 1);
@@ -16,22 +18,35 @@ function trailingPrefixLength(value: string, prefix: string): number {
   return 0;
 }
 
-function consumeChunkAgainstTag(
+function consumeChunkAgainstTags(
   source: string,
-  tag: string,
+  tags: readonly string[],
   _target: 'content' | 'reasoning',
 ): { emitted: string; rest: string; matched: boolean } {
   const sourceLower = source.toLowerCase();
-  const tagIndex = sourceLower.indexOf(tag);
-  if (tagIndex >= 0) {
+  let earliest = -1;
+  let earliestTag = '';
+  for (const tag of tags) {
+    const index = sourceLower.indexOf(tag);
+    if (index >= 0 && (earliest < 0 || index < earliest)) {
+      earliest = index;
+      earliestTag = tag;
+    }
+  }
+  if (earliest >= 0) {
     return {
-      emitted: source.slice(0, tagIndex),
-      rest: source.slice(tagIndex + tag.length),
+      emitted: source.slice(0, earliest),
+      rest: source.slice(earliest + earliestTag.length),
       matched: true,
     };
   }
 
-  const pendingLength = trailingPrefixLength(sourceLower, tag);
+  // Hold the longest tail that is still a prefix of any tag, so `'<think'` waits for the
+  // character that decides which spelling this is.
+  let pendingLength = 0;
+  for (const tag of tags) {
+    pendingLength = Math.max(pendingLength, trailingPrefixLength(sourceLower, tag));
+  }
   return {
     emitted: source.slice(0, source.length - pendingLength),
     rest: source.slice(source.length - pendingLength),
@@ -60,8 +75,8 @@ export function consumeThinkTaggedText(
   state.pending = '';
 
   while (rest.length > 0) {
-    const currentTag = state.mode === 'content' ? OPEN_TAG : CLOSE_TAG;
-    const consumed = consumeChunkAgainstTag(rest, currentTag, state.mode);
+    const currentTags = state.mode === 'content' ? OPEN_TAGS : CLOSE_TAGS;
+    const consumed = consumeChunkAgainstTags(rest, currentTags, state.mode);
     if (state.mode === 'content') {
       content += consumed.emitted;
     } else {
