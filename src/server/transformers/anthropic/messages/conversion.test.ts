@@ -60,6 +60,42 @@ describe('flattenAnthropicToolInputSchema', () => {
     });
   });
 
+  it('preserves nested root combinators inside object branches', () => {
+    const nested = { allOf: [{ anyOf: [
+      { properties: { a: { type: 'string' } }, required: ['a'] },
+      { properties: { b: { type: 'boolean' } }, required: ['b'] },
+    ] }] };
+    expect(flattenAnthropicToolInputSchema(nested)).toEqual({
+      type: 'object', properties: { a: { type: 'string' }, b: { type: 'boolean' } },
+    });
+    expect(nested.allOf[0].anyOf).toHaveLength(2);
+  });
+
+  it('keeps allOf property constraints conjunctive, including root properties', () => {
+    expect(flattenAnthropicToolInputSchema({
+      properties: { count: { type: 'integer' } },
+      allOf: [
+        { properties: { count: { minimum: 1 } } },
+        { properties: { count: { maximum: 5 } } },
+      ],
+    })).toEqual({
+      type: 'object',
+      properties: { count: { allOf: [{ type: 'integer' }, { minimum: 1 }, { maximum: 5 }] } },
+    });
+  });
+
+  it('keeps branch-only properties optional in a union', () => {
+    expect(flattenAnthropicToolInputSchema({
+      anyOf: [
+        { properties: { value: { type: 'string' } } },
+        { properties: { other: { type: 'boolean' } } },
+      ],
+    })).toEqual({
+      type: 'object',
+      properties: { value: { type: 'string' }, other: { type: 'boolean' } },
+    });
+  });
+
   it('accepts only object schemas and ignores malformed required entries', () => {
     expect(flattenAnthropicToolInputSchema(null)).toBeNull();
     expect(flattenAnthropicToolInputSchema({

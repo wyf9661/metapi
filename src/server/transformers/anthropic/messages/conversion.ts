@@ -17,8 +17,9 @@ const ANTHROPIC_TOP_LEVEL_SCHEMA_UNIONS = ['oneOf', 'anyOf', 'allOf'] as const;
  * Claude rejects JSON Schema combinators at the root of tool input_schema.
  * Merge their object branches into a single object schema. For oneOf/anyOf,
  * only fields required in every branch remain required; for allOf, required
- * fields are accumulated. Conflicting property definitions are preserved as a
- * nested anyOf rather than silently choosing one branch.
+ * fields are accumulated. Same-name allOf properties stay conjunctive; only
+ * alternative branches use nested anyOf. Branch-root combinators are flattened
+ * recursively without rewriting combinators inside property definitions.
  */
 export function flattenAnthropicToolInputSchema(value: unknown): unknown {
   if (!isRecord(value)) return value;
@@ -27,16 +28,32 @@ export function flattenAnthropicToolInputSchema(value: unknown): unknown {
 
   const output: Record<string, unknown> = { ...value, type: 'object' };
   const properties: Record<string, unknown> = {};
-  const propertyVariants = new Map<string, unknown[]>();
-  const addProperties = (schema: unknown) => {
+  const addProperties = (
+    target: Record<string, unknown>,
+    schema: unknown,
+    combinator: 'allOf' | 'anyOf',
+  ) => {
     if (!isRecord(schema) || !isRecord(schema.properties)) return;
     for (const [name, definition] of Object.entries(schema.properties)) {
-      const variants = propertyVariants.get(name) ?? [];
-      const serialized = safeJsonStringify(definition);
-      if (!variants.some((existing) => safeJsonStringify(existing) === serialized)) {
-        variants.push(definition);
+      if (!Object.prototype.hasOwnProperty.call(target, name)) {
+        Object.defineProperty(target, name, { value: definition, enumerable: true, writable: true, configurable: true });
+        continue;
       }
-      propertyVariants.set(name, variants);
+      const existing = target[name];
+      if (safeJsonStringify(existing) === safeJsonStringify(definition)) continue;
+      const variants = isRecord(existing) && Object.keys(existing).length === 1 && Array.isArray(existing[combinator])
+        ? existing[combinator] as unknown[]
+        : [existing];
+      const incoming = isRecord(definition) && Object.keys(definition).length === 1 && Array.isArray(definition[combinator])
+        ? definition[combinator] as unknown[]
+        : [definition];
+      const merged = [...variants];
+      for (const item of incoming) {
+        if (!merged.some((existingVariant) => safeJsonStringify(existingVariant) === safeJsonStringify(item))) {
+          merged.push(item);
+        }
+      }
+      target[name] = { [combinator]: merged };
     }
   };
 
@@ -44,13 +61,15 @@ export function flattenAnthropicToolInputSchema(value: unknown): unknown {
     ? value.required.filter((item): item is string => typeof item === 'string')
     : [];
   let required = [...new Set(topRequired)];
-  addProperties(value);
+  addProperties(properties, value, 'allOf');
 
   for (const key of unionKeys) {
     const branches = Array.isArray(value[key]) ? value[key] as unknown[] : [];
+    const branchProperties: Record<string, unknown> = {};
     let branchRequired: string[] | null = null;
-    for (const branch of branches) {
-      addProperties(branch);
+    for (const rawBranch of branches) {
+      const branch = flattenAnthropicToolInputSchema(rawBranch);
+      addProperties(branchProperties, branch, key === 'allOf' ? 'allOf' : 'anyOf');
       const branchFields = isRecord(branch) && Array.isArray(branch.required)
         ? [...new Set(branch.required.filter((item): item is string => typeof item === 'string'))]
         : [];
@@ -63,13 +82,11 @@ export function flattenAnthropicToolInputSchema(value: unknown): unknown {
         branchRequired = branchRequired.filter((field) => next.has(field));
       }
     }
+    addProperties(properties, { properties: branchProperties }, 'allOf');
     if (branchRequired) required = [...new Set([...required, ...branchRequired])];
     delete output[key];
   }
 
-  for (const [name, variants] of propertyVariants) {
-    properties[name] = variants.length === 1 ? variants[0] : { anyOf: variants };
-  }
   output.properties = properties;
   if (required.length > 0) output.required = required;
   else delete output.required;
