@@ -915,6 +915,7 @@ export async function handleChatSurfaceRequest(
           cacheReadTokens: 0,
           cacheCreationTokens: 0,
           promptTokensIncludeCache: null,
+          reasoningTokens: 0,
         };
         let upstreamUsagePresent = false;
         const recordStreamSuccess = async (latencyMs: number) => {

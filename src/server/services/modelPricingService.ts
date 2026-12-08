@@ -87,6 +87,8 @@ export interface EstimateProxyCostInput {
   cacheReadTokens?: number;
   cacheCreationTokens?: number;
   promptTokensIncludeCache?: boolean | null;
+  /** Reasoning tokens, a subset of completionTokens: recorded, never billed twice. */
+  reasoningTokens?: number;
   billingPricingOverride?: ProxyBillingPricingOverride | null;
   /** The upstream group the API key is bound to (e.g. "vercel glm").
    *  When present, billing resolves the group multiplier from this group
@@ -135,6 +137,7 @@ export interface ProxyBillingDetails {
     cacheCreationTokens: number;
     billablePromptTokens: number;
     promptTokensIncludeCache: boolean | null;
+    reasoningTokens: number;
   };
   pricing: {
     modelRatio: number;
@@ -708,6 +711,7 @@ function normalizeUsageBreakdownInput(usage: {
   cacheReadTokens?: number;
   cacheCreationTokens?: number;
   promptTokensIncludeCache?: boolean | null;
+  reasoningTokens?: number;
 }) {
   const promptTokens = toPositiveInt(usage.promptTokens);
   const completionTokens = toPositiveInt(usage.completionTokens);
@@ -716,6 +720,9 @@ function normalizeUsageBreakdownInput(usage: {
   const cacheReadTokens = toPositiveInt(usage.cacheReadTokens);
   const cacheCreationTokens = toPositiveInt(usage.cacheCreationTokens);
   const promptTokensIncludeCache = usage.promptTokensIncludeCache ?? null;
+  // Visibility only: the split is already inside completionTokens, so the
+  // output cost below keeps charging the full completion count exactly once.
+  const reasoningTokens = Math.min(toPositiveInt(usage.reasoningTokens), completionTokens);
   const hasSplit = promptTokens > 0 || completionTokens > 0;
   const effectivePromptTokens = hasSplit ? promptTokens : totalTokens;
   const billablePromptTokens = promptTokensIncludeCache === false
@@ -730,6 +737,7 @@ function normalizeUsageBreakdownInput(usage: {
     cacheCreationTokens,
     billablePromptTokens,
     promptTokensIncludeCache,
+    reasoningTokens,
   };
 }
 
@@ -1049,6 +1057,7 @@ export async function estimateProxyCost(input: EstimateProxyCostInput): Promise<
     cacheReadTokens: input.cacheReadTokens,
     cacheCreationTokens: input.cacheCreationTokens,
     promptTokensIncludeCache: input.promptTokensIncludeCache,
+    reasoningTokens: input.reasoningTokens,
   };
 
   try {
@@ -1088,6 +1097,7 @@ export function estimateWithModelsDevOrFallback(
     cacheReadTokens?: number;
     cacheCreationTokens?: number;
     promptTokensIncludeCache?: boolean | null;
+    reasoningTokens?: number;
   },
   totalTokens: number,
 ): number {
@@ -1120,6 +1130,7 @@ export async function buildProxyBillingDetails(input: EstimateProxyCostInput): P
     cacheReadTokens: input.cacheReadTokens,
     cacheCreationTokens: input.cacheCreationTokens,
     promptTokensIncludeCache: input.promptTokensIncludeCache,
+    reasoningTokens: input.reasoningTokens,
   };
 
   try {

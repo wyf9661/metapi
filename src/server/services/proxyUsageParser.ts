@@ -7,6 +7,8 @@ interface ParsedProxyUsage {
   cacheReadTokens: number;
   cacheCreationTokens: number;
   promptTokensIncludeCache: boolean | null;
+  /** Reasoning/thinking tokens, a subset of completionTokens (never extra billing). */
+  reasoningTokens: number;
 }
 
 const ZERO_USAGE: ParsedProxyUsage = {
@@ -16,6 +18,7 @@ const ZERO_USAGE: ParsedProxyUsage = {
   cacheReadTokens: 0,
   cacheCreationTokens: 0,
   promptTokensIncludeCache: null,
+  reasoningTokens: 0,
 };
 
 const USAGE_DIRECT_KEYS = [
@@ -57,6 +60,10 @@ const USAGE_DIRECT_KEYS = [
   'claudeCacheCreation5mTokens',
   'claude_cache_creation_1_h_tokens',
   'claudeCacheCreation1hTokens',
+  'reasoning_tokens',
+  'reasoningTokens',
+  'thinking_tokens',
+  'thinkingTokens',
 ] as const;
 
 const USAGE_DETAIL_KEYS = [
@@ -234,6 +241,34 @@ function getCacheCreationTokens(record: Record<string, unknown>): number {
   );
 }
 
+/**
+ * Reasoning/thinking token split. Upstreams disagree on the name and the shape:
+ * OpenAI puts it in `completion_tokens_details.reasoning_tokens`, relays emit a
+ * flat `thinking_tokens`, some use `output_tokens_details`. It is a SUBSET of
+ * completion tokens, so it is recorded for visibility only and never added to
+ * the billed total — that is what used to double-count reasoning.
+ */
+function getReasoningTokens(record: Record<string, unknown>): number {
+  const fromDetails = Math.max(
+    toPositiveInt((record.completion_tokens_details as any)?.reasoning_tokens),
+    toPositiveInt((record.completionTokensDetails as any)?.reasoningTokens),
+    toPositiveInt((record.output_tokens_details as any)?.reasoning_tokens),
+    toPositiveInt((record.outputTokensDetails as any)?.reasoningTokens),
+  );
+  if (fromDetails > 0) return fromDetails;
+  return firstPositiveInt(record, [
+    'reasoning_tokens',
+    'reasoningTokens',
+    'thinking_tokens',
+    'thinkingTokens',
+  ]);
+}
+
+function clampReasoningToCompletion(reasoningTokens: number, completionTokens: number): number {
+  if (completionTokens <= 0) return 0;
+  return Math.min(toPositiveInt(reasoningTokens), completionTokens);
+}
+
 function parseUsageRecord(record: Record<string, unknown>): ParsedProxyUsage {
   let promptTokens = firstPositiveInt(record, [
     'prompt_tokens',
@@ -303,6 +338,7 @@ function parseUsageRecord(record: Record<string, unknown>): ParsedProxyUsage {
     cacheReadTokens,
     cacheCreationTokens,
     promptTokensIncludeCache,
+    reasoningTokens: clampReasoningToCompletion(getReasoningTokens(record), completionTokens),
   };
 }
 
@@ -350,6 +386,10 @@ export function mergeProxyUsage(base: ParsedProxyUsage, incoming: ParsedProxyUsa
     cacheReadTokens: toPositiveInt(usage.cacheReadTokens),
     cacheCreationTokens: toPositiveInt(usage.cacheCreationTokens),
     promptTokensIncludeCache: usage.promptTokensIncludeCache ?? null,
+    reasoningTokens: clampReasoningToCompletion(
+      toPositiveInt(usage.reasoningTokens),
+      toPositiveInt(usage.completionTokens),
+    ),
   });
   const baseCacheReadTokens = toPositiveInt(base.cacheReadTokens);
   const baseCacheCreationTokens = toPositiveInt(base.cacheCreationTokens);
@@ -362,7 +402,17 @@ export function mergeProxyUsage(base: ParsedProxyUsage, incoming: ParsedProxyUsa
     ? (incoming.totalTokens * 10_000 + incoming.promptTokens + incoming.completionTokens + incomingCacheReadTokens + incomingCacheCreationTokens)
     : (incoming.promptTokens + incoming.completionTokens + incomingCacheReadTokens + incomingCacheCreationTokens);
 
-  if (incomingScore > baseScore) return normalizeUsage(incoming);
+  if (incomingScore > baseScore) {
+    // The richer reading wins, but a terminal usage frame often omits the
+    // reasoning split the stream already reported: keep it instead of zeroing.
+    return normalizeUsage({
+      ...incoming,
+      reasoningTokens: Math.max(
+        clampReasoningToCompletion(toPositiveInt(incoming.reasoningTokens), toPositiveInt(incoming.completionTokens)),
+        clampReasoningToCompletion(toPositiveInt(base.reasoningTokens), toPositiveInt(incoming.completionTokens)),
+      ),
+    });
+  }
 
   const promptTokens = Math.max(base.promptTokens, incoming.promptTokens);
   const completionTokens = Math.max(base.completionTokens, incoming.completionTokens);
@@ -370,6 +420,12 @@ export function mergeProxyUsage(base: ParsedProxyUsage, incoming: ParsedProxyUsa
   const cacheReadTokens = Math.max(baseCacheReadTokens, incomingCacheReadTokens);
   const cacheCreationTokens = Math.max(baseCacheCreationTokens, incomingCacheCreationTokens);
   const promptTokensIncludeCache = incoming.promptTokensIncludeCache ?? base.promptTokensIncludeCache;
+  // A stream can report the reasoning split early and a larger terminal usage
+  // later without repeating it: keep the earlier split instead of zeroing it.
+  const reasoningTokens = Math.max(
+    clampReasoningToCompletion(toPositiveInt(base.reasoningTokens), completionTokens),
+    clampReasoningToCompletion(toPositiveInt(incoming.reasoningTokens), completionTokens),
+  );
 
   return normalizeUsage({
     promptTokens,
@@ -378,6 +434,7 @@ export function mergeProxyUsage(base: ParsedProxyUsage, incoming: ParsedProxyUsa
     cacheReadTokens,
     cacheCreationTokens,
     promptTokensIncludeCache,
+    reasoningTokens,
   });
 }
 

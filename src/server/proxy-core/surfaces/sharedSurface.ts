@@ -779,6 +779,7 @@ export function createSurfaceFailureToolkit(input: {
           cacheReadTokens: 0,
           cacheCreationTokens: 0,
           promptTokensIncludeCache: null,
+          reasoningTokens: 0,
         },
         resolvedUsage: {
           promptTokens,

@@ -84,6 +84,7 @@ export async function relayOpenAiChatSseToGeminiSse(input: {
     cacheReadTokens: 0,
     cacheCreationTokens: 0,
     promptTokensIncludeCache: null,
+    reasoningTokens: 0,
   };
   let finishReason: string | null = null;
   let rawStreamText = '';

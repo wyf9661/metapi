@@ -1112,6 +1112,7 @@ requestStartedAtMs: startTime,
             cacheReadTokens: 0,
             cacheCreationTokens: 0,
             promptTokensIncludeCache: null,
+            reasoningTokens: 0,
           };
           let upstreamUsagePresent = false;
           const failStreamAttempt = async (errorMessage: string | null, latency: number) => {
