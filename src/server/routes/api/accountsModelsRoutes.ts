@@ -6,6 +6,7 @@ import { parseAccountManualModelsPayload } from '../../contracts/accountsRoutePa
 import { invalidateSiteProxyCache } from '../../services/siteProxy.js';
 import { invalidateTokenRouterCache } from '../../services/tokenRouter.js';
 import { setAccountNewModelPolicy } from '../../services/accountNewModelPolicy.js';
+import { refreshModelDiscoveryRuntimeHealth } from '../../services/accountHealthService.js';
 import { rebuildTokenRoutesFromAvailability } from '../../services/modelService.js';
 import { clearModelsMarketplaceCache } from './stats.js';
 import { rebuildRoutesBestEffort } from '../../services/accountMutationWorkflow.js';
@@ -160,6 +161,11 @@ export function registerAccountModelRoutes(app: FastifyInstance) {
       rebuildTokenRoutesFromAvailability().catch((err) => {
         console.warn('[accounts] rebuild routes after per-key disabled-models update failed', err);
       });
+      // The model list the health badge is derived from just changed: restamp it
+      // so saving does not leave the previous discovery failure on screen.
+      refreshModelDiscoveryRuntimeHealth(accountId).catch((err) => {
+        console.warn('[accounts] refresh runtime health after models update failed', err);
+      });
 
       return { accountId, siteId, models: uniqueModels };
     },
@@ -219,6 +225,7 @@ export function registerAccountModelRoutes(app: FastifyInstance) {
           }
         });
         await rebuildRoutesBestEffort();
+        await refreshModelDiscoveryRuntimeHealth(accountId);
 
         return { success: true };
       } catch (err) {
@@ -337,6 +344,7 @@ export function registerAccountModelRoutes(app: FastifyInstance) {
           }
         });
         await rebuildRoutesBestEffort();
+        await refreshModelDiscoveryRuntimeHealth(accountId);
 
         return { success: true };
       } catch (err) {

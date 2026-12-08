@@ -246,6 +246,70 @@ async function invalidateRuntimeHealthSnapshots(): Promise<void> {
   }
 }
 
+/**
+ * Re-derive an API-key (proxy-only) account's runtime health from what the model
+ * list actually contains.
+ *
+ * These accounts have no session to probe, so the batch health refresh used to
+ * SKIP them and the row kept whatever the last model discovery wrote — a failed
+ * discovery therefore stayed "模型获取失败：未获取到可用模型" forever, even after the
+ * operator fixed the list by hand. Availability is the only honest signal here:
+ * a non-empty available model list is healthy, an empty one is not.
+ */
+export async function refreshModelDiscoveryRuntimeHealth(
+  accountId: number,
+): Promise<RuntimeHealthInfo | null> {
+  const account = await db
+    .select()
+    .from(schema.accounts)
+    .innerJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id))
+    .where(eq(schema.accounts.id, accountId))
+    .get();
+  if (!account) return null;
+
+  const availableModels = await db
+    .select({ id: schema.modelAvailability.id })
+    .from(schema.modelAvailability)
+    .where(eq(schema.modelAvailability.accountId, accountId))
+    .all();
+  const availableCount = availableModels.length;
+
+  // Deliberately drop the stored snapshot: `buildRuntimeHealthForAccount` prefers
+  // whatever is already saved, which is exactly the stale failure we are here to
+  // replace. Credential mode still comes from the rest of extra_config, so an
+  // expired API key keeps its own wording.
+  const extraConfigWithoutHealth = (() => {
+    const parsed = parseObject(account.accounts.extraConfig);
+    if (!parsed.runtimeHealth) return account.accounts.extraConfig;
+    const { runtimeHealth: _omit, ...rest } = parsed;
+    return JSON.stringify(rest);
+  })();
+  const derived = buildRuntimeHealthForAccount({
+    accountStatus: account.accounts.status,
+    siteStatus: account.sites.status,
+    extraConfig: extraConfigWithoutHealth,
+    sessionCapable: false,
+    hasDiscoveredModels: availableCount > 0,
+  });
+  const state = derived.state === 'unknown' ? 'unhealthy' : derived.state;
+  // Lifecycle verdicts (disabled / expired credential) keep their own wording;
+  // anything else is about the model list.
+  const lifecycleReason = derived.state === 'disabled' || derived.source === 'auth';
+
+  return await setAccountRuntimeHealth(accountId, {
+    state,
+    reason: state === 'healthy'
+      ? `可用模型 ${availableCount} 个`
+      : (lifecycleReason ? derived.reason : '模型获取失败：未获取到可用模型'),
+    source: 'model-discovery',
+    checkedAt: new Date().toISOString(),
+  });
+}
+
+/**
+ * Aggregated per-site health is built from these rows; changing them must go
+ * through setAccountRuntimeHealth so the snapshot caches are dropped.
+ */
 export type SiteAccountHealthInput = {
   /** Account lifecycle status ('active' | 'disabled' | ...; null treated as active). */
   status?: string | null;
