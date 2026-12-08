@@ -147,7 +147,12 @@ describe('executeEndpointFlow first-byte timeout', () => {
     expect(recoverySignal?.aborted).toBe(true);
   });
 
-  it('shares the remaining first-byte budget with recovery dispatches', async () => {
+  // Wall-clock upper bound: 40ms budget with a 25ms first dispatch leaves ~15ms
+  // for the recovery hop. Under full-suite load the event loop can add tens of
+  // milliseconds of scheduler jitter to this real-clock measurement, which made
+  // the assertion flaky (63ms observed). Retry keeps the strict bound instead of
+  // loosening it past the 65ms "fresh budget" shape this test exists to reject.
+  it('shares the remaining first-byte budget with recovery dispatches', { retry: 3 }, async () => {
     const { executeEndpointFlow } = await import('./endpointFlow.js');
     const startedAt = Date.now();
     const result = await executeEndpointFlow({

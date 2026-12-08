@@ -69,6 +69,27 @@ describe('modelPricingService', () => {
     expect(withTokenGroup).toBeLessThan(withoutTokenGroup);
   });
 
+  it('records the reasoning split without adding it to the billed output', () => {
+    const model: PricingModel = {
+      modelName: 'reasoner',
+      quotaType: 0,
+      modelRatio: 1,
+      completionRatio: 2,
+      modelPrice: null,
+      enableGroups: ['default'],
+    };
+    const usage = { promptTokens: 100, completionTokens: 50, totalTokens: 150 };
+    const withSplit = calculateModelUsageBreakdown(model, { ...usage, reasoningTokens: 40 }, { default: 1 });
+    const withoutSplit = calculateModelUsageBreakdown(model, usage, { default: 1 });
+
+    expect(withSplit?.usage.reasoningTokens).toBe(40);
+    // Reasoning lives inside completionTokens, so the amount is unchanged.
+    expect(withSplit?.breakdown.totalCost).toBe(withoutSplit?.breakdown.totalCost);
+    expect(withSplit?.breakdown.outputCost).toBe(withoutSplit?.breakdown.outputCost);
+    // A bogus split larger than the completion count is clamped.
+    expect(calculateModelUsageBreakdown(model, { ...usage, reasoningTokens: 999 }, { default: 1 })?.usage.reasoningTokens).toBe(50);
+  });
+
   it('passes tokenGroup through calculateModelUsageBreakdown', () => {
     // The list view shows breakdown.totalCost — it must honour the token
     // binding too, not just the standalone estimateProxyCost number.

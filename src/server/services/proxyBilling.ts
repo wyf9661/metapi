@@ -13,6 +13,8 @@ interface ProxyBillingUsageSummary {
   cacheReadTokens: number;
   cacheCreationTokens: number;
   promptTokensIncludeCache: boolean | null;
+  /** Reasoning/thinking split, a subset of completionTokens. */
+  reasoningTokens?: number;
 }
 
 interface ResolvedProxyUsageSummary {
@@ -73,6 +75,7 @@ export async function resolveProxyLogBilling(
     cacheReadTokens,
     cacheCreationTokens,
     promptTokensIncludeCache,
+    reasoningTokens: input.parsedUsage.reasoningTokens,
     billingPricingOverride,
     tokenGroup: input.tokenGroup ?? null,
   };

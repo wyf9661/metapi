@@ -23,6 +23,7 @@ describe('proxyUsageParser', () => {
       cacheReadTokens: 0,
       cacheCreationTokens: 0,
       promptTokensIncludeCache: null,
+      reasoningTokens: 0,
     });
   });
 
@@ -41,6 +42,7 @@ describe('proxyUsageParser', () => {
       cacheReadTokens: 0,
       cacheCreationTokens: 0,
       promptTokensIncludeCache: null,
+      reasoningTokens: 0,
     });
   });
 
@@ -60,6 +62,7 @@ describe('proxyUsageParser', () => {
       cacheReadTokens: 0,
       cacheCreationTokens: 0,
       promptTokensIncludeCache: null,
+      reasoningTokens: 0,
     });
   });
 
@@ -85,6 +88,7 @@ describe('proxyUsageParser', () => {
       cacheReadTokens: 0,
       cacheCreationTokens: 0,
       promptTokensIncludeCache: null,
+      reasoningTokens: 0,
     });
   });
 
@@ -108,6 +112,9 @@ describe('proxyUsageParser', () => {
       cacheReadTokens: 3,
       cacheCreationTokens: 0,
       promptTokensIncludeCache: true,
+      // No completion count was reported: completion tokens come entirely from
+      // the details object, so all of them are reasoning tokens.
+      reasoningTokens: 20,
     });
   });
 
@@ -128,6 +135,7 @@ describe('proxyUsageParser', () => {
       cacheReadTokens: 1000,
       cacheCreationTokens: 40,
       promptTokensIncludeCache: false,
+      reasoningTokens: 0,
     });
   });
 
@@ -158,6 +166,7 @@ describe('proxyUsageParser', () => {
       cacheReadTokens: 0,
       cacheCreationTokens: 0,
       promptTokensIncludeCache: null,
+      reasoningTokens: 0,
     });
   });
 

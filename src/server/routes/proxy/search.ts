@@ -16,12 +16,12 @@ import { detectDownstreamClientContext, type DownstreamClientContext } from '../
 import { MAX_JSON_UPSTREAM_BODY_TEXT_CHARS, readRuntimeResponseText } from '../../proxy-core/executors/types.js';
 import { wireReplyGoneAbortSignal } from '../../proxy-core/surfaces/sharedSurface.js';
 import { insertProxyLog } from '../../services/proxyLogStore.js';
-import { createRequestTraceId } from '../../services/requestTraceId.js';
+import { setRequestTraceIdHeader, resolveRequestTraceId } from '../../services/requestTraceId.js';
 import { fetchWithObservedFirstByte, getObservedResponseMeta } from '../../proxy-core/firstByteTimeout.js';
 import { getProxyMaxChannelRetries } from '../../services/proxyChannelRetry.js';
 import { runWithSiteApiEndpointPool, SiteApiEndpointRequestError } from '../../services/siteApiEndpointService.js';
 import {
-  buildForcedChannelUnavailableMessage,
+  resolveNoChannelFailure,
   canRetryChannelSelection,
   getTesterForcedChannelId,
   resolveProxyFailoverLimits,
@@ -78,7 +78,8 @@ export async function searchProxyRoute(app: FastifyInstance) {
       body,
     });
     const firstByteTimeoutMs = Math.max(0, Math.trunc((config.proxyFirstByteTimeoutSec || 0) * 1000));
-    const requestTraceId = createRequestTraceId();
+    const requestTraceId = resolveRequestTraceId(request.headers);
+    setRequestTraceIdHeader(reply, requestTraceId);
     let maxRetries = getProxyMaxChannelRetries();
     let failoverBudgetMs = 0;
     try {
@@ -107,14 +108,19 @@ export async function searchProxyRoute(app: FastifyInstance) {
       });
 
       if (!selected) {
-        const noChannelMessage = buildForcedChannelUnavailableMessage(forcedChannelId);
-        await reportProxyAllFailed({
-          model: requestedModel,
-          reason: forcedChannelId ? noChannelMessage : 'No available channels after retries',
+        const noChannel = await resolveNoChannelFailure({
+          requestedModel,
+          downstreamPolicy,
+          retryCount,
+          forcedChannelId,
         });
-        return reply.code(503).send({
-          error: { message: noChannelMessage, type: 'server_error' },
-        });
+        if (noChannel.reportAllFailed) {
+          await reportProxyAllFailed({
+            model: requestedModel,
+            reason: forcedChannelId ? noChannel.payload.error.message : 'No available channels after retries',
+          });
+        }
+        return reply.code(noChannel.status).send(noChannel.payload);
       }
 
       excludeChannelIds.push(selected.channel.id);

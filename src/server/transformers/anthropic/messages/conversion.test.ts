@@ -5,12 +5,105 @@ import {
   convertOpenAiBodyToAnthropicMessagesBody,
   convertOpenAiToolChoiceToAnthropic,
   convertOpenAiToolsToAnthropic,
+  flattenAnthropicToolInputSchema,
   sanitizeAnthropicMessagesBody,
 } from './conversion.js';
 import { anthropicMessagesInbound } from './inbound.js';
 import { anthropicMessagesTransformer } from './index.js';
 import { extractAnthropicUsage, extractAnthropicUsageMetadata } from './usage.js';
 import { applyAnthropicMessagesAggregateEvent, createAnthropicMessagesAggregateState } from './aggregator.js';
+
+describe('flattenAnthropicToolInputSchema', () => {
+  it('leaves schemas without a root union unchanged', () => {
+    const schema = { type: 'object', properties: { field: { anyOf: [{ type: 'string' }] } } };
+    expect(flattenAnthropicToolInputSchema(schema)).toBe(schema);
+  });
+
+  it('flattens oneOf and keeps only the intersection of branch-required fields', () => {
+    expect(flattenAnthropicToolInputSchema({
+      description: 'choice',
+      oneOf: [
+        { properties: { id: { type: 'string' }, prompt: { type: 'string' } }, required: ['id', 'prompt'] },
+        { properties: { id: { type: 'string' }, paused: { type: 'boolean' } }, required: ['id', 'paused'] },
+      ],
+    })).toEqual({
+      description: 'choice',
+      type: 'object',
+      properties: { id: { type: 'string' }, prompt: { type: 'string' }, paused: { type: 'boolean' } },
+      required: ['id'],
+    });
+  });
+
+  it('flattens allOf and accumulates required fields', () => {
+    expect(flattenAnthropicToolInputSchema({
+      allOf: [
+        { properties: { a: { type: 'string' } }, required: ['a'] },
+        { properties: { b: { type: 'boolean' } }, required: ['b'] },
+      ],
+    })).toEqual({
+      type: 'object',
+      properties: { a: { type: 'string' }, b: { type: 'boolean' } },
+      required: ['a', 'b'],
+    });
+  });
+
+  it('keeps conflicting property schemas as a nested anyOf and removes duplicate branches', () => {
+    expect(flattenAnthropicToolInputSchema({
+      anyOf: [
+        { properties: { value: { type: 'string' } } },
+        { properties: { value: { type: 'integer' } } },
+        { properties: { value: { type: 'string' } } },
+      ],
+    })).toEqual({
+      type: 'object',
+      properties: { value: { anyOf: [{ type: 'string' }, { type: 'integer' }] } },
+    });
+  });
+
+  it('preserves nested root combinators inside object branches', () => {
+    const nested = { allOf: [{ anyOf: [
+      { properties: { a: { type: 'string' } }, required: ['a'] },
+      { properties: { b: { type: 'boolean' } }, required: ['b'] },
+    ] }] };
+    expect(flattenAnthropicToolInputSchema(nested)).toEqual({
+      type: 'object', properties: { a: { type: 'string' }, b: { type: 'boolean' } },
+    });
+    expect(nested.allOf[0].anyOf).toHaveLength(2);
+  });
+
+  it('keeps allOf property constraints conjunctive, including root properties', () => {
+    expect(flattenAnthropicToolInputSchema({
+      properties: { count: { type: 'integer' } },
+      allOf: [
+        { properties: { count: { minimum: 1 } } },
+        { properties: { count: { maximum: 5 } } },
+      ],
+    })).toEqual({
+      type: 'object',
+      properties: { count: { allOf: [{ type: 'integer' }, { minimum: 1 }, { maximum: 5 }] } },
+    });
+  });
+
+  it('keeps branch-only properties optional in a union', () => {
+    expect(flattenAnthropicToolInputSchema({
+      anyOf: [
+        { properties: { value: { type: 'string' } } },
+        { properties: { other: { type: 'boolean' } } },
+      ],
+    })).toEqual({
+      type: 'object',
+      properties: { value: { type: 'string' }, other: { type: 'boolean' } },
+    });
+  });
+
+  it('accepts only object schemas and ignores malformed required entries', () => {
+    expect(flattenAnthropicToolInputSchema(null)).toBeNull();
+    expect(flattenAnthropicToolInputSchema({
+      anyOf: [{ properties: { a: { type: 'string' } }, required: ['a', 4] }],
+      required: [false],
+    })).toEqual({ type: 'object', properties: { a: { type: 'string' } }, required: ['a'] });
+  });
+});
 
 describe('sanitizeAnthropicMessagesBody', () => {
   it('drops top_p when temperature is present and normalizes adaptive thinking', () => {
@@ -47,6 +140,30 @@ describe('sanitizeAnthropicMessagesBody', () => {
       { type: 'web_search', max_uses: 2, name: 'web_search' },
       { name: 'lookup_weather', input_schema: { type: 'object' } },
     ]);
+  });
+
+  it('flattens top-level union schemas for Anthropic tool input_schema', () => {
+    expect(convertOpenAiToolsToAnthropic([
+      {
+        type: 'function',
+        function: {
+          name: 'automation_update',
+          parameters: {
+            oneOf: [
+              { type: 'object', properties: { id: { type: 'string' }, prompt: { type: 'string' } }, required: ['id', 'prompt'] },
+              { type: 'object', properties: { id: { type: 'string' }, paused: { type: 'boolean' } }, required: ['id', 'paused'] },
+            ],
+          },
+        },
+      },
+    ])).toEqual([{
+      name: 'automation_update',
+      input_schema: {
+        type: 'object',
+        properties: { id: { type: 'string' }, prompt: { type: 'string' }, paused: { type: 'boolean' } },
+        required: ['id'],
+      },
+    }]);
   });
 
   it('keeps client functions named web_search as function tools (nested and flat shapes)', () => {

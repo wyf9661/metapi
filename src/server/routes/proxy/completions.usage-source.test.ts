@@ -6,6 +6,7 @@ import { join } from 'node:path';
 
 const fetchMock = vi.fn();
 const selectChannelMock = vi.fn();
+const explainSelectionMock = vi.fn();
 const recordSuccessMock = vi.fn();
 const recordFailureMock = vi.fn();
 const refreshModelsAndRebuildRoutesMock = vi.fn();
@@ -26,6 +27,7 @@ vi.mock('undici', async () => {
 vi.mock('../../services/tokenRouter.js', () => ({
   tokenRouter: {
     selectChannel: (...args: unknown[]) => selectChannelMock(...args),
+    explainSelection: (...args: unknown[]) => explainSelectionMock(...args),
     recordSuccess: (...args: unknown[]) => recordSuccessMock(...args),
     recordFailure: (...args: unknown[]) => recordFailureMock(...args),
   },
@@ -95,6 +97,7 @@ describe('/v1/completions usage source logging', () => {
   beforeEach(async () => {
     fetchMock.mockReset();
     selectChannelMock.mockReset();
+    explainSelectionMock.mockReset();
     recordSuccessMock.mockReset();
     recordFailureMock.mockReset();
     refreshModelsAndRebuildRoutesMock.mockReset();
@@ -131,7 +134,12 @@ describe('/v1/completions usage source logging', () => {
     delete process.env.DATA_DIR;
   });
 
-  it('stores usage source metadata on successful completion logs', async () => {
+  /**
+   * Seeds one active site/account/endpoint whose channel is selected for
+   * gpt-4o-mini and whose upstream answers 200. Shared by the logging cases so
+   * each of them differs only in the assertion that matters.
+   */
+  async function seedSuccessfulCompletion() {
     const site = await db.insert(schema.sites).values({
       name: 'usage-site',
       url: 'https://console.example.com',
@@ -178,6 +186,10 @@ describe('/v1/completions usage source logging', () => {
       status: 200,
       headers: { 'content-type': 'application/json' },
     }));
+  }
+
+  it('stores usage source metadata on successful completion logs', async () => {
+    await seedSuccessfulCompletion();
 
     const response = await app.inject({
       method: 'POST',
@@ -196,5 +208,113 @@ describe('/v1/completions usage source logging', () => {
       status: 'success',
       errorMessage: expect.stringContaining('[usage:self-log]'),
     }));
+  });
+
+  it('echoes the caller supplied x-request-id and logs it as the trace id', async () => {
+    await seedSuccessfulCompletion();
+
+    const response = await app.inject({
+      method: 'POST',
+      url: '/v1/completions',
+      headers: {
+        authorization: 'Bearer sk-downstream',
+        'x-request-id': 'caller-trace-1',
+      },
+      payload: {
+        model: 'gpt-4o-mini',
+        prompt: 'hello',
+      },
+    });
+
+    expect(response.statusCode).toBe(200);
+    const traceId = response.headers['x-request-id'];
+    expect(traceId).toMatch(/^caller-trace-1\.r_[0-9a-f]{12}$/);
+    expect(insertProxyLogMock).toHaveBeenCalledWith(expect.objectContaining({
+      requestTraceId: traceId,
+    }));
+  });
+
+  it('generates a trace id when the caller sent none, and echoes it', async () => {
+    await seedSuccessfulCompletion();
+
+    const response = await app.inject({
+      method: 'POST',
+      url: '/v1/completions',
+      headers: {
+        authorization: 'Bearer sk-downstream',
+      },
+      payload: {
+        model: 'gpt-4o-mini',
+        prompt: 'hello',
+      },
+    });
+
+    expect(response.statusCode).toBe(200);
+    const echoed = response.headers['x-request-id'];
+    expect(typeof echoed).toBe('string');
+    expect(echoed).toMatch(/^r_[0-9a-f]{12}$/);
+    expect(insertProxyLogMock).toHaveBeenCalledWith(expect.objectContaining({
+      requestTraceId: echoed,
+    }));
+  });
+
+  it('answers 404 model_not_found instead of 503 when no route serves the model', async () => {
+    selectChannelMock.mockResolvedValue(null);
+    explainSelectionMock.mockResolvedValue({ matched: false });
+
+    const response = await app.inject({
+      method: 'POST',
+      url: '/v1/completions',
+      headers: { authorization: 'Bearer sk-downstream' },
+      payload: { model: 'never-configured-model', prompt: 'hello' },
+    });
+
+    expect(response.statusCode).toBe(404);
+    expect(JSON.parse(response.body).error).toMatchObject({
+      type: 'invalid_request_error',
+      code: 'model_not_found',
+    });
+    // A bad model name is a client error: it must not page the operator.
+    expect(reportProxyAllFailedMock).not.toHaveBeenCalled();
+    expect(insertProxyLogMock).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('keeps 503 when the model has a route but no usable channel', async () => {
+    selectChannelMock.mockResolvedValue(null);
+    explainSelectionMock.mockResolvedValue({ matched: true });
+
+    const response = await app.inject({
+      method: 'POST',
+      url: '/v1/completions',
+      headers: { authorization: 'Bearer sk-downstream' },
+      payload: { model: 'gpt-4o-mini', prompt: 'hello' },
+    });
+
+    expect(response.statusCode).toBe(503);
+    expect(JSON.parse(response.body).error.type).toBe('server_error');
+    expect(reportProxyAllFailedMock).toHaveBeenCalled();
+  });
+
+  it('ignores an unusable caller trace id instead of logging it verbatim', async () => {
+    await seedSuccessfulCompletion();
+
+    const response = await app.inject({
+      method: 'POST',
+      url: '/v1/completions',
+      headers: {
+        authorization: 'Bearer sk-downstream',
+        'x-request-id': 'bad id with spaces',
+      },
+      payload: {
+        model: 'gpt-4o-mini',
+        prompt: 'hello',
+      },
+    });
+
+    expect(response.statusCode).toBe(200);
+    const echoed = response.headers['x-request-id'];
+    expect(echoed).not.toBe('bad id with spaces');
+    expect(echoed).toMatch(/^r_[0-9a-f]{12}$/);
   });
 });

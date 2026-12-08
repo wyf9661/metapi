@@ -17,7 +17,7 @@ import { readRuntimeResponseText } from '../executors/types.js';
 import { wireReplyGoneAbortSignal } from './sharedSurface.js';
 import { detectDownstreamClientContext } from '../downstreamClientContext.js';
 import { getProxyMaxChannelRetries } from '../../services/proxyChannelRetry.js';
-import { createRequestTraceId } from '../../services/requestTraceId.js';
+import { setRequestTraceIdHeader, resolveRequestTraceId } from '../../services/requestTraceId.js';
 import {
   acquireSurfaceChannelLease,
   bindSurfaceStickyChannel,
@@ -39,7 +39,7 @@ import {
   startSurfaceProxyDebugTrace,
 } from '../../services/proxyDebugTraceRuntime.js';
 import {
-  buildForcedChannelUnavailableMessage,
+  resolveNoChannelFailure,
   canRetryChannelSelection,
   getTesterForcedChannelId,
   resolveProxyFailoverLimits,
@@ -99,7 +99,8 @@ export async function handleClaudeCountTokensSurfaceRequest(
     // keep static maxRetries fallback
   }
 
-  const requestTraceId = createRequestTraceId();
+  const requestTraceId = resolveRequestTraceId(request.headers);
+  setRequestTraceIdHeader(reply, requestTraceId);
   const bodyReadGuards = { idleTimeoutMs: resolveProxyStreamIdleTimeoutMs(), signal: wireReplyGoneAbortSignal(reply) };
   const failureToolkit = createSurfaceFailureToolkit({
     warningScope: 'chat',
@@ -165,20 +166,23 @@ export async function handleClaudeCountTokensSurfaceRequest(
     });
 
     if (!selected) {
-      const noChannelMessage = buildForcedChannelUnavailableMessage(forcedChannelId);
-      await reportProxyAllFailed({
-        model: requestedModel,
-        reason: forcedChannelId ? noChannelMessage : 'No available channels after retries',
-        outcome: forcedChannelId ? 'request_failed' : 'no_available_channels',
-        attemptedChannels: excludeChannelIds.length,
-        configuredAttempts: maxRetries + 1,
+      const noChannel = await resolveNoChannelFailure({
+        requestedModel,
+        downstreamPolicy,
+        retryCount,
+        forcedChannelId,
       });
-      await finalizeDebugFailure(503, {
-        error: { message: noChannelMessage, type: 'server_error' },
-      });
-      return reply.code(503).send({
-        error: { message: noChannelMessage, type: 'server_error' },
-      });
+      if (noChannel.reportAllFailed) {
+        await reportProxyAllFailed({
+          model: requestedModel,
+          reason: forcedChannelId ? noChannel.payload.error.message : 'No available channels after retries',
+          outcome: forcedChannelId ? 'request_failed' : 'no_available_channels',
+          attemptedChannels: excludeChannelIds.length,
+          configuredAttempts: maxRetries + 1,
+        });
+      }
+      await finalizeDebugFailure(noChannel.status, noChannel.payload, null);
+      return reply.code(noChannel.status).send(noChannel.payload);
     }
 
     excludeChannelIds.push(selected.channel.id);

@@ -14,7 +14,7 @@ import { getDownstreamRoutingPolicy } from '../../services/downstreamPolicyReque
 import { getProxyAuthContext } from '../../middleware/auth.js';
 import { executeEndpointFlow, type BuiltEndpointRequest } from '../orchestration/endpointFlow.js';
 import { composeProxyLogMessage, proxyLogFailureLocator } from '../../services/proxyLogMessage.js';
-import { createRequestTraceId } from '../../services/requestTraceId.js';
+import { setRequestTraceIdHeader, resolveRequestTraceId } from '../../services/requestTraceId.js';
 import {
   buildUpstreamEndpointRequest,
   resolveUpstreamEndpointCandidates,
@@ -64,7 +64,7 @@ import {
   startSurfaceProxyDebugTrace,
 } from '../../services/proxyDebugTraceRuntime.js';
 import {
-  buildForcedChannelUnavailableMessage,
+  resolveNoChannelFailure,
   canRetryChannelSelection,
   getTesterForcedChannelId,
   resolveProxyFailoverLimits,
@@ -618,7 +618,8 @@ export async function geminiProxyRoute(app: FastifyInstance) {
       downstreamPath,
       downstreamApiKeyId,
     });
-    const requestTraceId = createRequestTraceId();
+    const requestTraceId = resolveRequestTraceId(request.headers);
+    setRequestTraceIdHeader(reply, requestTraceId);
     const debugTrace = await startSurfaceProxyDebugTrace({
       downstreamPath,
       clientKind: clientContext.clientKind,
@@ -697,16 +698,17 @@ export async function geminiProxyRoute(app: FastifyInstance) {
         ? selected.channel.id
         : null;
       if (!selected) {
-        if (forcedChannelId !== null) {
-          lastStatus = 503;
-          lastContentType = 'application/json';
-          lastText = JSON.stringify({
-            error: {
-              message: buildForcedChannelUnavailableMessage(forcedChannelId),
-              type: 'server_error',
-            },
-          });
-        }
+        // A model with no route is a client error (404 model_not_found); a routed
+        // model whose channels are unavailable keeps the historical 503.
+        const noChannel = await resolveNoChannelFailure({
+          requestedModel,
+          downstreamPolicy: policy,
+          retryCount,
+          forcedChannelId,
+        });
+        lastStatus = noChannel.status;
+        lastContentType = 'application/json';
+        lastText = JSON.stringify(noChannel.payload);
         await finalizeDebugFailure(lastStatus, parseSurfaceProxyDebugTextPayload(lastText), null);
         return reply.code(lastStatus).type(lastContentType).send(lastText);
       }

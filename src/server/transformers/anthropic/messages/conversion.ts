@@ -11,6 +11,88 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object';
 }
 
+const ANTHROPIC_TOP_LEVEL_SCHEMA_UNIONS = ['oneOf', 'anyOf', 'allOf'] as const;
+
+/**
+ * Claude rejects JSON Schema combinators at the root of tool input_schema.
+ * Merge their object branches into a single object schema. For oneOf/anyOf,
+ * only fields required in every branch remain required; for allOf, required
+ * fields are accumulated. Same-name allOf properties stay conjunctive; only
+ * alternative branches use nested anyOf. Branch-root combinators are flattened
+ * recursively without rewriting combinators inside property definitions.
+ */
+export function flattenAnthropicToolInputSchema(value: unknown): unknown {
+  if (!isRecord(value)) return value;
+  const unionKeys = ANTHROPIC_TOP_LEVEL_SCHEMA_UNIONS.filter((key) => key in value);
+  if (unionKeys.length === 0) return value;
+
+  const output: Record<string, unknown> = { ...value, type: 'object' };
+  const properties: Record<string, unknown> = {};
+  const addProperties = (
+    target: Record<string, unknown>,
+    schema: unknown,
+    combinator: 'allOf' | 'anyOf',
+  ) => {
+    if (!isRecord(schema) || !isRecord(schema.properties)) return;
+    for (const [name, definition] of Object.entries(schema.properties)) {
+      if (!Object.prototype.hasOwnProperty.call(target, name)) {
+        Object.defineProperty(target, name, { value: definition, enumerable: true, writable: true, configurable: true });
+        continue;
+      }
+      const existing = target[name];
+      if (safeJsonStringify(existing) === safeJsonStringify(definition)) continue;
+      const variants = isRecord(existing) && Object.keys(existing).length === 1 && Array.isArray(existing[combinator])
+        ? existing[combinator] as unknown[]
+        : [existing];
+      const incoming = isRecord(definition) && Object.keys(definition).length === 1 && Array.isArray(definition[combinator])
+        ? definition[combinator] as unknown[]
+        : [definition];
+      const merged = [...variants];
+      for (const item of incoming) {
+        if (!merged.some((existingVariant) => safeJsonStringify(existingVariant) === safeJsonStringify(item))) {
+          merged.push(item);
+        }
+      }
+      target[name] = { [combinator]: merged };
+    }
+  };
+
+  const topRequired = Array.isArray(value.required)
+    ? value.required.filter((item): item is string => typeof item === 'string')
+    : [];
+  let required = [...new Set(topRequired)];
+  addProperties(properties, value, 'allOf');
+
+  for (const key of unionKeys) {
+    const branches = Array.isArray(value[key]) ? value[key] as unknown[] : [];
+    const branchProperties: Record<string, unknown> = {};
+    let branchRequired: string[] | null = null;
+    for (const rawBranch of branches) {
+      const branch = flattenAnthropicToolInputSchema(rawBranch);
+      addProperties(branchProperties, branch, key === 'allOf' ? 'allOf' : 'anyOf');
+      const branchFields = isRecord(branch) && Array.isArray(branch.required)
+        ? [...new Set(branch.required.filter((item): item is string => typeof item === 'string'))]
+        : [];
+      if (key === 'allOf') {
+        branchRequired = [...new Set([...(branchRequired ?? []), ...branchFields])];
+      } else if (branchRequired === null) {
+        branchRequired = branchFields;
+      } else {
+        const next = new Set(branchFields);
+        branchRequired = branchRequired.filter((field) => next.has(field));
+      }
+    }
+    addProperties(properties, { properties: branchProperties }, 'allOf');
+    if (branchRequired) required = [...new Set([...required, ...branchRequired])];
+    delete output[key];
+  }
+
+  output.properties = properties;
+  if (required.length > 0) output.required = required;
+  else delete output.required;
+  return output;
+}
+
 const VALID_ANTHROPIC_TOOL_CHOICE_TYPES = new Set(['auto', 'none', 'any', 'tool']);
 const VALID_ANTHROPIC_THINKING_TYPES = new Set(['enabled', 'disabled', 'adaptive']);
 const VALID_ANTHROPIC_EFFORTS = new Set(['low', 'medium', 'high', 'max']);
@@ -853,8 +935,8 @@ export function convertOpenAiToolsToAnthropic(rawTools: unknown): unknown {
         const mapped: Record<string, unknown> = { name: getShortToolName(name, toolNameMap) };
         const description = asTrimmedString(fn.description);
         if (description) mapped.description = description;
-        if (fn.parameters !== undefined) mapped.input_schema = fn.parameters;
-        else if (fn.input_schema !== undefined) mapped.input_schema = fn.input_schema;
+        if (fn.parameters !== undefined) mapped.input_schema = flattenAnthropicToolInputSchema(fn.parameters);
+        else if (fn.input_schema !== undefined) mapped.input_schema = flattenAnthropicToolInputSchema(fn.input_schema);
         if (item.cache_control !== undefined) mapped.cache_control = item.cache_control;
         return mapped;
       }
@@ -863,6 +945,9 @@ export function convertOpenAiToolsToAnthropic(rawTools: unknown): unknown {
         return {
           ...item,
           name: getShortToolName(asTrimmedString(item.name), toolNameMap),
+          input_schema: isRecord(item.input_schema)
+            ? flattenAnthropicToolInputSchema(item.input_schema)
+            : item.input_schema,
         };
       }
 

@@ -140,6 +140,42 @@ base_url = "https://your-domain.com/v1"
 > [!TIP]
 > 不确定选哪种？先用 `/v1/models` 测试连通性，再配置模型。
 
+## 模型不存在时的错误语义（404 `model_not_found`）
+
+模型名写错或没配路由时，代理返回 **404**，而不是 5xx：
+
+```json
+{"error":{"message":"Model not found: gpt-9","type":"invalid_request_error","code":"model_not_found"}}
+```
+
+SDK 与客户端据此停止重试（5xx 才会退避重试）。区分两种情况：
+
+- **404 `model_not_found`**：没有任何启用的路由匹配该模型 —— 改请求里的 `model`，或在 Metapi 里补路由/别名。
+- **503 `server_error`**：路由存在，但此刻所有渠道都不可用（冷却、禁用、站点故障、指定测试通道不可用）—— 属于上游可用性问题，稍后重试有意义。
+
+映射与别名先生效：下游 key 的模型映射、路由显示名/通配符匹配成功后，即使最终无可用渠道也仍是 503。
+
+## 请求追踪（x-request-id）
+
+每个代理请求都会被记下一条 trace id，写进 `proxy_logs.request_trace_id`，同时**回写到响应头 `x-request-id`**：
+
+- 调用方带可用的 `x-request-id`（或 `x-metapi-request-id`、`x-correlation-id`）时，将它作为关联前缀，并追加服务端生成的 `.r_` + 12 位十六进制后缀；不带时生成 `r_` + 12 位十六进制。返回值最多 64 字符，长前缀会截短。重复使用客户端 id 也不会把独立请求及其重试日志误聚合。
+- 普通 JSON 和 SSE 流式响应均回写最终 id；排障时应引用响应头里的完整值。
+- 只有 `[A-Za-z0-9._:-]`、首字符为字母数字、长度 ≤64 的取值会被采纳，其余（带空格、换行、引号等）一律忽略并生成新 id，避免污染日志。
+- 覆盖 `/v1/chat/completions`、`/v1/messages`、`/v1/responses`、`/v1/completions`、`/v1/embeddings`、`/v1/search`、`/v1/images/*` 以及 Gemini 原生入口。
+
+```bash
+curl -sS -D- https://your-domain.com/v1/chat/completions \
+  -H "Authorization: Bearer $DOWNSTREAM_KEY" \
+  -H "x-request-id: my-ticket-1234" \
+  -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"hi"}]}'
+# 响应头示例：x-request-id: my-ticket-1234.r_0123456789ab
+```
+
+反馈问题时带上这个 id，就能直接定位到「请求日志」里的那一条，不用再按时间猜。
+
+---
+
 ## 下游 API Key 策略
 
 你可以在「下游密钥」页面创建多个项目级下游 Key，每个 Key 可独立配置过期时间、费用/请求上限、模型白名单、路由白名单和站点倍率，适用于多团队/多项目共用一个 Metapi 实例的场景。

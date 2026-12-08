@@ -335,6 +335,7 @@ describe('chat proxy stream behavior', () => {
     });
 
     expect(response.statusCode, response.body).toBe(200);
+    expect(response.headers['x-request-id']).toMatch(/^r_[0-9a-f]{12}$/);
     expect(response.headers['content-type']).toContain('text/event-stream');
     expect(response.body).toContain('data: ');
     expect(response.body).toContain('"chat.completion.chunk"');

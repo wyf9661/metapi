@@ -296,6 +296,7 @@ export function collectResponsesFinalPayloadFromSseText(
     cacheReadTokens: 0,
     cacheCreationTokens: 0,
     promptTokensIncludeCache: null as boolean | null,
+    reasoningTokens: 0,
   };
   let completedPayload: Record<string, unknown> | null = null;
   let terminalStatus: ResponsesTerminalStatus = 'completed';
