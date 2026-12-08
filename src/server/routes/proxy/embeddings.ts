@@ -24,7 +24,7 @@ import { fetchWithObservedFirstByte, getObservedResponseMeta } from '../../proxy
 import { getProxyMaxChannelRetries } from '../../services/proxyChannelRetry.js';
 import { runWithSiteApiEndpointPool, SiteApiEndpointRequestError } from '../../services/siteApiEndpointService.js';
 import {
-  buildForcedChannelUnavailableMessage,
+  resolveNoChannelFailure,
   canRetryChannelSelection,
   getTesterForcedChannelId,
   resolveProxyFailoverLimits,
@@ -83,12 +83,19 @@ export async function embeddingsProxyRoute(app: FastifyInstance) {
       });
 
       if (!selected) {
-        const noChannelMessage = buildForcedChannelUnavailableMessage(forcedChannelId);
-        await reportProxyAllFailed({
-          model: requestedModel,
-          reason: forcedChannelId ? noChannelMessage : 'No available channels after retries',
+        const noChannel = await resolveNoChannelFailure({
+          requestedModel,
+          downstreamPolicy,
+          retryCount,
+          forcedChannelId,
         });
-        return reply.code(503).send({ error: { message: noChannelMessage, type: 'server_error' } });
+        if (noChannel.reportAllFailed) {
+          await reportProxyAllFailed({
+            model: requestedModel,
+            reason: forcedChannelId ? noChannel.payload.error.message : 'No available channels after retries',
+          });
+        }
+        return reply.code(noChannel.status).send(noChannel.payload);
       }
       excludeChannelIds.push(selected.channel.id);
       const upstreamModel = selected.actualModel || requestedModel;

@@ -140,6 +140,21 @@ base_url = "https://your-domain.com/v1"
 > [!TIP]
 > 不确定选哪种？先用 `/v1/models` 测试连通性，再配置模型。
 
+## 模型不存在时的错误语义（404 `model_not_found`）
+
+模型名写错或没配路由时，代理返回 **404**，而不是 5xx：
+
+```json
+{"error":{"message":"Model not found: gpt-9","type":"invalid_request_error","code":"model_not_found"}}
+```
+
+SDK 与客户端据此停止重试（5xx 才会退避重试）。区分两种情况：
+
+- **404 `model_not_found`**：没有任何启用的路由匹配该模型 —— 改请求里的 `model`，或在 Metapi 里补路由/别名。
+- **503 `server_error`**：路由存在，但此刻所有渠道都不可用（冷却、禁用、站点故障、指定测试通道不可用）—— 属于上游可用性问题，稍后重试有意义。
+
+映射与别名先生效：下游 key 的模型映射、路由显示名/通配符匹配成功后，即使最终无可用渠道也仍是 503。
+
 ## 请求追踪（x-request-id）
 
 每个代理请求都会被记下一条 trace id，写进 `proxy_logs.request_trace_id`，同时**回写到响应头 `x-request-id`**：

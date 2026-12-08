@@ -11,6 +11,7 @@ import {
   getProxyMaxChannelRetries,
 } from '../services/proxyChannelRetry.js';
 import type { DownstreamRoutingPolicy } from '../services/downstreamPolicyTypes.js';
+import { resolveDownstreamPolicyModel } from '../services/downstreamPolicyTypes.js';
 import { tokenRouter } from '../services/tokenRouter.js';
 import { logRouteSelection } from '../services/routeSelectionLog.js';
 
@@ -84,6 +85,76 @@ export function buildForcedChannelUnavailableMessage(forcedChannelId?: number | 
     return 'No available channels for this model';
   }
   return `指定通道 #${normalizedForcedChannelId} 当前不可用，固定通道模式不会自动切换其他通道`;
+}
+
+/**
+ * Final answer when no channel could be selected.
+ *
+ * Two very different situations used to share one 503: a model that is not
+ * routed at all (a client/config error the SDK retries forever) and a routed
+ * model whose channels are all cooling down or disabled (a real upstream
+ * outage). A 404 with `model_not_found` tells SDKs to stop retrying, while
+ * everything that cannot be PROVEN to be a missing route keeps the historical
+ * 503 so a transient selection failure is never misreported as a bad model.
+ */
+export type NoChannelFailure = {
+  status: 404 | 503;
+  payload: {
+    error: {
+      message: string;
+      type: 'invalid_request_error' | 'server_error';
+      code?: 'model_not_found';
+    };
+  };
+  /** 404 is a client/config error: it must not page the operator. */
+  reportAllFailed: boolean;
+};
+
+export async function resolveNoChannelFailure(input: {
+  requestedModel: string;
+  downstreamPolicy: DownstreamRoutingPolicy;
+  retryCount: number;
+  forcedChannelId?: number | null;
+}): Promise<NoChannelFailure> {
+  const unavailable: NoChannelFailure = {
+    status: 503,
+    payload: {
+      error: {
+        message: buildForcedChannelUnavailableMessage(input.forcedChannelId),
+        type: 'server_error',
+      },
+    },
+    reportAllFailed: true,
+  };
+  // A forced channel that is unavailable is an operator action, and a request
+  // that already burned attempts failed on the upstream — neither is a model
+  // configuration problem.
+  if (normalizeForcedChannelId(input.forcedChannelId) !== null) return unavailable;
+  if (input.retryCount > 0) return unavailable;
+  // Route tests and older builds may not expose the explanation entry point;
+  // without it the route match is unprovable, so keep the 503.
+  if (typeof tokenRouter.explainSelection !== 'function') return unavailable;
+
+  try {
+    const effectiveModel = resolveDownstreamPolicyModel(input.requestedModel, input.downstreamPolicy);
+    const explanation = await tokenRouter.explainSelection(effectiveModel, [], input.downstreamPolicy);
+    if (explanation && explanation.matched === false) {
+      return {
+        status: 404,
+        payload: {
+          error: {
+            message: `Model not found: ${input.requestedModel}`,
+            type: 'invalid_request_error',
+            code: 'model_not_found',
+          },
+        },
+        reportAllFailed: false,
+      };
+    }
+  } catch {
+    // Explanation is best-effort; an error here proves nothing about the route.
+  }
+  return unavailable;
 }
 
 export function canRetryChannelSelection(
