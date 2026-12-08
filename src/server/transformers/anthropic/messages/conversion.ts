@@ -11,6 +11,71 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object';
 }
 
+const ANTHROPIC_TOP_LEVEL_SCHEMA_UNIONS = ['oneOf', 'anyOf', 'allOf'] as const;
+
+/**
+ * Claude rejects JSON Schema combinators at the root of tool input_schema.
+ * Merge their object branches into a single object schema. For oneOf/anyOf,
+ * only fields required in every branch remain required; for allOf, required
+ * fields are accumulated. Conflicting property definitions are preserved as a
+ * nested anyOf rather than silently choosing one branch.
+ */
+export function flattenAnthropicToolInputSchema(value: unknown): unknown {
+  if (!isRecord(value)) return value;
+  const unionKeys = ANTHROPIC_TOP_LEVEL_SCHEMA_UNIONS.filter((key) => key in value);
+  if (unionKeys.length === 0) return value;
+
+  const output: Record<string, unknown> = { ...value, type: 'object' };
+  const properties: Record<string, unknown> = {};
+  const propertyVariants = new Map<string, unknown[]>();
+  const addProperties = (schema: unknown) => {
+    if (!isRecord(schema) || !isRecord(schema.properties)) return;
+    for (const [name, definition] of Object.entries(schema.properties)) {
+      const variants = propertyVariants.get(name) ?? [];
+      const serialized = safeJsonStringify(definition);
+      if (!variants.some((existing) => safeJsonStringify(existing) === serialized)) {
+        variants.push(definition);
+      }
+      propertyVariants.set(name, variants);
+    }
+  };
+
+  const topRequired = Array.isArray(value.required)
+    ? value.required.filter((item): item is string => typeof item === 'string')
+    : [];
+  let required = [...new Set(topRequired)];
+  addProperties(value);
+
+  for (const key of unionKeys) {
+    const branches = Array.isArray(value[key]) ? value[key] as unknown[] : [];
+    let branchRequired: string[] | null = null;
+    for (const branch of branches) {
+      addProperties(branch);
+      const branchFields = isRecord(branch) && Array.isArray(branch.required)
+        ? [...new Set(branch.required.filter((item): item is string => typeof item === 'string'))]
+        : [];
+      if (key === 'allOf') {
+        branchRequired = [...new Set([...(branchRequired ?? []), ...branchFields])];
+      } else if (branchRequired === null) {
+        branchRequired = branchFields;
+      } else {
+        const next = new Set(branchFields);
+        branchRequired = branchRequired.filter((field) => next.has(field));
+      }
+    }
+    if (branchRequired) required = [...new Set([...required, ...branchRequired])];
+    delete output[key];
+  }
+
+  for (const [name, variants] of propertyVariants) {
+    properties[name] = variants.length === 1 ? variants[0] : { anyOf: variants };
+  }
+  output.properties = properties;
+  if (required.length > 0) output.required = required;
+  else delete output.required;
+  return output;
+}
+
 const VALID_ANTHROPIC_TOOL_CHOICE_TYPES = new Set(['auto', 'none', 'any', 'tool']);
 const VALID_ANTHROPIC_THINKING_TYPES = new Set(['enabled', 'disabled', 'adaptive']);
 const VALID_ANTHROPIC_EFFORTS = new Set(['low', 'medium', 'high', 'max']);
@@ -853,8 +918,8 @@ export function convertOpenAiToolsToAnthropic(rawTools: unknown): unknown {
         const mapped: Record<string, unknown> = { name: getShortToolName(name, toolNameMap) };
         const description = asTrimmedString(fn.description);
         if (description) mapped.description = description;
-        if (fn.parameters !== undefined) mapped.input_schema = fn.parameters;
-        else if (fn.input_schema !== undefined) mapped.input_schema = fn.input_schema;
+        if (fn.parameters !== undefined) mapped.input_schema = flattenAnthropicToolInputSchema(fn.parameters);
+        else if (fn.input_schema !== undefined) mapped.input_schema = flattenAnthropicToolInputSchema(fn.input_schema);
         if (item.cache_control !== undefined) mapped.cache_control = item.cache_control;
         return mapped;
       }
@@ -863,6 +928,9 @@ export function convertOpenAiToolsToAnthropic(rawTools: unknown): unknown {
         return {
           ...item,
           name: getShortToolName(asTrimmedString(item.name), toolNameMap),
+          input_schema: isRecord(item.input_schema)
+            ? flattenAnthropicToolInputSchema(item.input_schema)
+            : item.input_schema,
         };
       }
 
