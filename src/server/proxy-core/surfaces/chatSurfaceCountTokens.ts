@@ -17,7 +17,7 @@ import { readRuntimeResponseText } from '../executors/types.js';
 import { wireReplyGoneAbortSignal } from './sharedSurface.js';
 import { detectDownstreamClientContext } from '../downstreamClientContext.js';
 import { getProxyMaxChannelRetries } from '../../services/proxyChannelRetry.js';
-import { createRequestTraceId } from '../../services/requestTraceId.js';
+import { REQUEST_TRACE_ID_HEADER, resolveRequestTraceId } from '../../services/requestTraceId.js';
 import {
   acquireSurfaceChannelLease,
   bindSurfaceStickyChannel,
@@ -99,7 +99,8 @@ export async function handleClaudeCountTokensSurfaceRequest(
     // keep static maxRetries fallback
   }
 
-  const requestTraceId = createRequestTraceId();
+  const requestTraceId = resolveRequestTraceId(request.headers);
+  reply.header(REQUEST_TRACE_ID_HEADER, requestTraceId);
   const bodyReadGuards = { idleTimeoutMs: resolveProxyStreamIdleTimeoutMs(), signal: wireReplyGoneAbortSignal(reply) };
   const failureToolkit = createSurfaceFailureToolkit({
     warningScope: 'chat',

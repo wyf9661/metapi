@@ -60,7 +60,7 @@ import { resolveSurfaceFirstByteWindowMs } from '../surfaceFirstByteWindow.js';
 import { buildProxyFailureDisposition, isMinuteRateLimitFailure } from '../../services/siteFailureClassification.js';
 import { parseUpstreamRetryHint } from '../../services/upstreamRetryAfter.js';
 import { shouldAbortSameSiteEndpointFallback, resolveFailoverBackoffMs, sleepMs, canRetryInPlaceForRecoveringFailure, isRecoveringTransientFailure, shouldGraceRetryInPlaceOnce, shouldInPlaceRetryEmptyContentOnce, resolveMinuteRateLimitRetryWaitMs, MINUTE_RATE_LIMIT_MAX_WAIT_MS } from '../../services/proxyRetryPolicy.js';
-import { createRequestTraceId } from '../../services/requestTraceId.js';
+import { REQUEST_TRACE_ID_HEADER, resolveRequestTraceId } from '../../services/requestTraceId.js';
 import { applyOpenAiServiceTierPolicy } from '../serviceTierPolicy.js';
 import { maybeHandleWebSearchOnlySimulation } from '../webSearchSimulation.js';
 import {
@@ -191,7 +191,8 @@ export async function handleChatSurfaceRequest(
     // keep static maxRetries fallback
   }
 
-  const requestTraceId = createRequestTraceId();
+  const requestTraceId = resolveRequestTraceId(request.headers);
+  reply.header(REQUEST_TRACE_ID_HEADER, requestTraceId);
   const failureToolkit = createSurfaceFailureToolkit({
     warningScope: 'chat',
     downstreamPath,

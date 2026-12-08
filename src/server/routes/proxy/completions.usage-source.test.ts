@@ -131,7 +131,12 @@ describe('/v1/completions usage source logging', () => {
     delete process.env.DATA_DIR;
   });
 
-  it('stores usage source metadata on successful completion logs', async () => {
+  /**
+   * Seeds one active site/account/endpoint whose channel is selected for
+   * gpt-4o-mini and whose upstream answers 200. Shared by the logging cases so
+   * each of them differs only in the assertion that matters.
+   */
+  async function seedSuccessfulCompletion() {
     const site = await db.insert(schema.sites).values({
       name: 'usage-site',
       url: 'https://console.example.com',
@@ -178,6 +183,10 @@ describe('/v1/completions usage source logging', () => {
       status: 200,
       headers: { 'content-type': 'application/json' },
     }));
+  }
+
+  it('stores usage source metadata on successful completion logs', async () => {
+    await seedSuccessfulCompletion();
 
     const response = await app.inject({
       method: 'POST',
@@ -196,5 +205,74 @@ describe('/v1/completions usage source logging', () => {
       status: 'success',
       errorMessage: expect.stringContaining('[usage:self-log]'),
     }));
+  });
+
+  it('echoes the caller supplied x-request-id and logs it as the trace id', async () => {
+    await seedSuccessfulCompletion();
+
+    const response = await app.inject({
+      method: 'POST',
+      url: '/v1/completions',
+      headers: {
+        authorization: 'Bearer sk-downstream',
+        'x-request-id': 'caller-trace-1',
+      },
+      payload: {
+        model: 'gpt-4o-mini',
+        prompt: 'hello',
+      },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.headers['x-request-id']).toBe('caller-trace-1');
+    expect(insertProxyLogMock).toHaveBeenCalledWith(expect.objectContaining({
+      requestTraceId: 'caller-trace-1',
+    }));
+  });
+
+  it('generates a trace id when the caller sent none, and echoes it', async () => {
+    await seedSuccessfulCompletion();
+
+    const response = await app.inject({
+      method: 'POST',
+      url: '/v1/completions',
+      headers: {
+        authorization: 'Bearer sk-downstream',
+      },
+      payload: {
+        model: 'gpt-4o-mini',
+        prompt: 'hello',
+      },
+    });
+
+    expect(response.statusCode).toBe(200);
+    const echoed = response.headers['x-request-id'];
+    expect(typeof echoed).toBe('string');
+    expect(echoed).toMatch(/^r_[0-9a-f]{12}$/);
+    expect(insertProxyLogMock).toHaveBeenCalledWith(expect.objectContaining({
+      requestTraceId: echoed,
+    }));
+  });
+
+  it('ignores an unusable caller trace id instead of logging it verbatim', async () => {
+    await seedSuccessfulCompletion();
+
+    const response = await app.inject({
+      method: 'POST',
+      url: '/v1/completions',
+      headers: {
+        authorization: 'Bearer sk-downstream',
+        'x-request-id': 'bad id with spaces',
+      },
+      payload: {
+        model: 'gpt-4o-mini',
+        prompt: 'hello',
+      },
+    });
+
+    expect(response.statusCode).toBe(200);
+    const echoed = response.headers['x-request-id'];
+    expect(echoed).not.toBe('bad id with spaces');
+    expect(echoed).toMatch(/^r_[0-9a-f]{12}$/);
   });
 });

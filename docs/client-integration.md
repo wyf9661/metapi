@@ -140,6 +140,26 @@ base_url = "https://your-domain.com/v1"
 > [!TIP]
 > 不确定选哪种？先用 `/v1/models` 测试连通性，再配置模型。
 
+## 请求追踪（x-request-id）
+
+每个代理请求都会被记下一条 trace id，写进 `proxy_logs.request_trace_id`，同时**回写到响应头 `x-request-id`**：
+
+- 调用方自己带了可用的 `x-request-id`（或 `x-metapi-request-id`、`x-correlation-id`）时，沿用它；否则 Metapi 生成 `r_` + 12 位十六进制的短 id。
+- 只有 `[A-Za-z0-9._:-]`、首字符为字母数字、长度 ≤64 的取值会被采纳，其余（带空格、换行、引号等）一律忽略并生成新 id，避免污染日志。
+- 覆盖 `/v1/chat/completions`、`/v1/messages`、`/v1/responses`、`/v1/completions`、`/v1/embeddings`、`/v1/search`、`/v1/images/*` 以及 Gemini 原生入口。
+
+```bash
+curl -sS -D- https://your-domain.com/v1/chat/completions \
+  -H "Authorization: Bearer $DOWNSTREAM_KEY" \
+  -H "x-request-id: my-ticket-1234" \
+  -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"hi"}]}'
+# 响应头里会出现：x-request-id: my-ticket-1234
+```
+
+反馈问题时带上这个 id，就能直接定位到「请求日志」里的那一条，不用再按时间猜。
+
+---
+
 ## 下游 API Key 策略
 
 你可以在「下游密钥」页面创建多个项目级下游 Key，每个 Key 可独立配置过期时间、费用/请求上限、模型白名单、路由白名单和站点倍率，适用于多团队/多项目共用一个 Metapi 实例的场景。
