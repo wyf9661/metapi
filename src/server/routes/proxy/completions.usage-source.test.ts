@@ -224,9 +224,10 @@ describe('/v1/completions usage source logging', () => {
     });
 
     expect(response.statusCode).toBe(200);
-    expect(response.headers['x-request-id']).toBe('caller-trace-1');
+    const traceId = response.headers['x-request-id'];
+    expect(traceId).toMatch(/^caller-trace-1\.r_[0-9a-f]{12}$/);
     expect(insertProxyLogMock).toHaveBeenCalledWith(expect.objectContaining({
-      requestTraceId: 'caller-trace-1',
+      requestTraceId: traceId,
     }));
   });
 

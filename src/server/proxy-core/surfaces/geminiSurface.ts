@@ -14,7 +14,7 @@ import { getDownstreamRoutingPolicy } from '../../services/downstreamPolicyReque
 import { getProxyAuthContext } from '../../middleware/auth.js';
 import { executeEndpointFlow, type BuiltEndpointRequest } from '../orchestration/endpointFlow.js';
 import { composeProxyLogMessage, proxyLogFailureLocator } from '../../services/proxyLogMessage.js';
-import { REQUEST_TRACE_ID_HEADER, resolveRequestTraceId } from '../../services/requestTraceId.js';
+import { setRequestTraceIdHeader, resolveRequestTraceId } from '../../services/requestTraceId.js';
 import {
   buildUpstreamEndpointRequest,
   resolveUpstreamEndpointCandidates,
@@ -619,7 +619,7 @@ export async function geminiProxyRoute(app: FastifyInstance) {
       downstreamApiKeyId,
     });
     const requestTraceId = resolveRequestTraceId(request.headers);
-    reply.header(REQUEST_TRACE_ID_HEADER, requestTraceId);
+    setRequestTraceIdHeader(reply, requestTraceId);
     const debugTrace = await startSurfaceProxyDebugTrace({
       downstreamPath,
       clientKind: clientContext.clientKind,

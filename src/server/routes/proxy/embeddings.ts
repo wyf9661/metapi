@@ -17,7 +17,7 @@ import { getProxyAuthContext } from '../../middleware/auth.js';
 import { buildUpstreamUrl } from './upstreamUrl.js';
 import { detectDownstreamClientContext, type DownstreamClientContext } from '../../proxy-core/downstreamClientContext.js';
 import { insertProxyLog } from '../../services/proxyLogStore.js';
-import { REQUEST_TRACE_ID_HEADER, resolveRequestTraceId } from '../../services/requestTraceId.js';
+import { setRequestTraceIdHeader, resolveRequestTraceId } from '../../services/requestTraceId.js';
 import { MAX_JSON_UPSTREAM_BODY_TEXT_CHARS, readRuntimeResponseText } from '../../proxy-core/executors/types.js';
 import { wireReplyGoneAbortSignal } from '../../proxy-core/surfaces/sharedSurface.js';
 import { fetchWithObservedFirstByte, getObservedResponseMeta } from '../../proxy-core/firstByteTimeout.js';
@@ -53,7 +53,7 @@ export async function embeddingsProxyRoute(app: FastifyInstance) {
     });
     const firstByteTimeoutMs = Math.max(0, Math.trunc((config.proxyFirstByteTimeoutSec || 0) * 1000));
     const requestTraceId = resolveRequestTraceId(request.headers);
-    reply.header(REQUEST_TRACE_ID_HEADER, requestTraceId);
+    setRequestTraceIdHeader(reply, requestTraceId);
 
     let maxRetries = getProxyMaxChannelRetries();
     let failoverBudgetMs = 0;

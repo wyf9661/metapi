@@ -69,7 +69,7 @@ import {
   getProxyMaxChannelRetries,
 } from '../../services/proxyChannelRetry.js';
 import { resolveSurfaceFirstByteWindowMs } from '../surfaceFirstByteWindow.js';
-import { REQUEST_TRACE_ID_HEADER, resolveRequestTraceId } from '../../services/requestTraceId.js';
+import { setRequestTraceIdHeader, resolveRequestTraceId } from '../../services/requestTraceId.js';
 import { mapUpstreamErrorForClient } from '../../shared/siteProtocolProfile.js';
 import { tokenRouter } from '../../services/tokenRouter.js';
 import { buildProxyFailureDisposition } from '../../services/siteFailureClassification.js';
@@ -193,7 +193,7 @@ export async function handleOpenAiResponsesSurfaceRequest(
   }
 
     const requestTraceId = resolveRequestTraceId(request.headers);
-    reply.header(REQUEST_TRACE_ID_HEADER, requestTraceId);
+    setRequestTraceIdHeader(reply, requestTraceId);
     const failureToolkit = createSurfaceFailureToolkit({
       warningScope: 'responses',
       downstreamPath,

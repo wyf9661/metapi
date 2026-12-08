@@ -144,7 +144,8 @@ base_url = "https://your-domain.com/v1"
 
 每个代理请求都会被记下一条 trace id，写进 `proxy_logs.request_trace_id`，同时**回写到响应头 `x-request-id`**：
 
-- 调用方自己带了可用的 `x-request-id`（或 `x-metapi-request-id`、`x-correlation-id`）时，沿用它；否则 Metapi 生成 `r_` + 12 位十六进制的短 id。
+- 调用方带可用的 `x-request-id`（或 `x-metapi-request-id`、`x-correlation-id`）时，将它作为关联前缀，并追加服务端生成的 `.r_` + 12 位十六进制后缀；不带时生成 `r_` + 12 位十六进制。返回值最多 64 字符，长前缀会截短。重复使用客户端 id 也不会把独立请求及其重试日志误聚合。
+- 普通 JSON 和 SSE 流式响应均回写最终 id；排障时应引用响应头里的完整值。
 - 只有 `[A-Za-z0-9._:-]`、首字符为字母数字、长度 ≤64 的取值会被采纳，其余（带空格、换行、引号等）一律忽略并生成新 id，避免污染日志。
 - 覆盖 `/v1/chat/completions`、`/v1/messages`、`/v1/responses`、`/v1/completions`、`/v1/embeddings`、`/v1/search`、`/v1/images/*` 以及 Gemini 原生入口。
 
@@ -153,7 +154,7 @@ curl -sS -D- https://your-domain.com/v1/chat/completions \
   -H "Authorization: Bearer $DOWNSTREAM_KEY" \
   -H "x-request-id: my-ticket-1234" \
   -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"hi"}]}'
-# 响应头里会出现：x-request-id: my-ticket-1234
+# 响应头示例：x-request-id: my-ticket-1234.r_0123456789ab
 ```
 
 反馈问题时带上这个 id，就能直接定位到「请求日志」里的那一条，不用再按时间猜。

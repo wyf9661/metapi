@@ -1,8 +1,10 @@
+import Fastify from 'fastify';
 import { describe, expect, it } from 'vitest';
 import {
   createRequestTraceId,
   resolveRequestTraceId,
   sanitizeRequestTraceId,
+  setRequestTraceIdHeader,
 } from './requestTraceId.js';
 
 const GENERATED_PATTERN = /^r_[0-9a-f]{12}$/;
@@ -54,13 +56,18 @@ describe('sanitizeRequestTraceId', () => {
 });
 
 describe('resolveRequestTraceId', () => {
-  it('prefers the caller id from x-request-id', () => {
-    expect(resolveRequestTraceId({ 'x-request-id': 'caller-1' })).toBe('caller-1');
+  it('keeps a safe caller prefix but mints a unique id for every request', () => {
+    const first = resolveRequestTraceId({ 'x-request-id': 'caller-1' });
+    const second = resolveRequestTraceId({ 'x-request-id': 'caller-1' });
+    expect(first).toMatch(/^caller-1\.r_[0-9a-f]{12}$/);
+    expect(second).toMatch(/^caller-1\.r_[0-9a-f]{12}$/);
+    expect(first).not.toBe(second);
+    expect(resolveRequestTraceId({ 'x-request-id': 'a'.repeat(64) })).toHaveLength(64);
   });
 
   it('falls back through the other accepted header names', () => {
-    expect(resolveRequestTraceId({ 'x-metapi-request-id': 'caller-2' })).toBe('caller-2');
-    expect(resolveRequestTraceId({ 'x-correlation-id': 'caller-3' })).toBe('caller-3');
+    expect(resolveRequestTraceId({ 'x-metapi-request-id': 'caller-2' })).toMatch(/^caller-2\.r_[0-9a-f]{12}$/);
+    expect(resolveRequestTraceId({ 'x-correlation-id': 'caller-3' })).toMatch(/^caller-3\.r_[0-9a-f]{12}$/);
   });
 
   it('prefers x-request-id when several are present', () => {
@@ -68,14 +75,14 @@ describe('resolveRequestTraceId', () => {
       'x-request-id': 'first',
       'x-metapi-request-id': 'second',
       'x-correlation-id': 'third',
-    })).toBe('first');
+    })).toMatch(/^first\.r_[0-9a-f]{12}$/);
   });
 
   it('skips an unusable header and uses the next usable one', () => {
     expect(resolveRequestTraceId({
       'x-request-id': 'bad\nid',
       'x-metapi-request-id': 'good-id',
-    })).toBe('good-id');
+    })).toMatch(/^good-id\.r_[0-9a-f]{12}$/);
   });
 
   it('generates a fresh id when nothing usable was sent', () => {
@@ -83,5 +90,27 @@ describe('resolveRequestTraceId', () => {
     expect(resolveRequestTraceId({ 'x-request-id': 'bad id' })).toMatch(GENERATED_PATTERN);
     expect(resolveRequestTraceId(undefined)).toMatch(GENERATED_PATTERN);
     expect(resolveRequestTraceId(null)).toMatch(GENERATED_PATTERN);
+  });
+});
+
+describe('setRequestTraceIdHeader', () => {
+  it.each([false, true])('carries the same id on normal and hijacked responses (hijack=%s)', async (hijack) => {
+    const app = Fastify();
+    app.get('/', async (_request, reply) => {
+      setRequestTraceIdHeader(reply, 'r_0123456789ab');
+      if (hijack) {
+        reply.hijack();
+        reply.raw.setHeader('content-type', 'text/event-stream');
+        reply.raw.end('data: [DONE]\n\n');
+        return;
+      }
+      return { ok: true };
+    });
+    try {
+      const response = await app.inject('/');
+      expect(response.headers['x-request-id']).toBe('r_0123456789ab');
+    } finally {
+      await app.close();
+    }
   });
 });

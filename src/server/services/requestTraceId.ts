@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import type { FastifyReply } from 'fastify';
 
 /**
  * Short, request-scoped correlation id for proxy_logs metadata.
@@ -16,10 +17,9 @@ export function createRequestTraceId(): string {
 export const REQUEST_TRACE_ID_HEADER = 'x-request-id';
 
 /**
- * Inbound headers accepted as an externally supplied trace id, in precedence
- * order. `x-request-id` is what most SDKs and edge proxies already emit;
- * `x-metapi-request-id` keeps a caller inside our own namespace; the last one
- * catches generic correlation conventions.
+ * Accepted inbound headers, in precedence order. The safe caller value is a
+ * correlation prefix, not an internal request identity: clients may reuse it
+ * across independent requests, which must not merge request-level statistics.
  */
 const INBOUND_TRACE_ID_HEADERS = ['x-request-id', 'x-metapi-request-id', 'x-correlation-id'] as const;
 
@@ -44,18 +44,31 @@ export function sanitizeRequestTraceId(value: unknown): string | null {
 }
 
 /**
- * Trace id for this request: the caller's own when it sent one in an accepted
- * shape, otherwise a fresh one. Never throws and never returns an empty string,
- * so call sites can log it unconditionally.
+ * Each independent request gets its own server-generated suffix, even when a
+ * client reuses the same correlation id. The returned id is used by both the
+ * response header and every attempt log in this request.
  */
 export function resolveRequestTraceId(
   headers?: Record<string, string | string[] | undefined> | null,
 ): string {
+  const generated = createRequestTraceId();
   if (headers) {
     for (const name of INBOUND_TRACE_ID_HEADERS) {
       const candidate = sanitizeRequestTraceId(headers[name]);
-      if (candidate) return candidate;
+      if (candidate) {
+        const prefixLength = MAX_TRACE_ID_LENGTH - generated.length - 1;
+        return `${candidate.slice(0, prefixLength)}.${generated}`;
+      }
     }
   }
-  return createRequestTraceId();
+  return generated;
+}
+
+/** Fastify's header store is bypassed by hijacked SSE responses. Set both. */
+export function setRequestTraceIdHeader(
+  reply: Pick<FastifyReply, 'header' | 'raw'>,
+  traceId: string,
+): void {
+  reply.header(REQUEST_TRACE_ID_HEADER, traceId);
+  reply.raw.setHeader(REQUEST_TRACE_ID_HEADER, traceId);
 }
