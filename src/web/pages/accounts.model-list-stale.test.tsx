@@ -81,7 +81,7 @@ describe('Accounts model list staleness', () => {
       checkedAt: '2026-11-03T02:05:00.000Z',
     });
     try {
-      const notes = root.root.findAll((node) => collectText(node).includes('刷新失败，显示上次结果'));
+      const notes = root.root.findAll((node) => collectText(node).includes('模型列表为上次结果'));
       expect(notes.length).toBeGreaterThan(0);
       // The failure reason rides along as the tooltip, as on the health badge.
       expect(JSON.stringify(root.toJSON())).toContain('模型获取失败：未获取到可用模型');
@@ -98,7 +98,7 @@ describe('Accounts model list staleness', () => {
       checkedAt: '2026-11-03T02:05:00.000Z',
     });
     try {
-      expect(JSON.stringify(root.toJSON())).not.toContain('刷新失败，显示上次结果');
+      expect(JSON.stringify(root.toJSON())).not.toContain('模型列表为上次结果');
     } finally {
       root.unmount();
     }

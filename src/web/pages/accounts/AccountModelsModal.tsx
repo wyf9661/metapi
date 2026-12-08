@@ -104,8 +104,8 @@ export default function AccountModelsModal({
                   padding: '6px 8px',
                 }}
               >
-                {tr('刷新失败，显示上次结果')}
-                {health.reason ? `：${health.reason}` : ''}
+                {tr('上游模型列表刷新失败，下面是最近一次已知的列表')}
+                {health.reason ? `（${health.reason}）` : ''}
               </div>
             );
           })()}

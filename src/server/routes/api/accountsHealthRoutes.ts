@@ -4,6 +4,7 @@ import { eq } from 'drizzle-orm';
 import { refreshBalance } from '../../services/balanceService.js';
 import {
   buildRuntimeHealthForAccount,
+  refreshModelDiscoveryRuntimeHealth,
   setAccountRuntimeHealth,
   type RuntimeHealthState,
 } from '../../services/accountHealthService.js';
@@ -78,13 +79,27 @@ async function refreshRuntimeHealthForRow(
   }
 
   if (capabilities.proxyOnly) {
+    // No session to probe, but "no signal" is not an answer: derive the state
+    // from the available model list so the refresh button does something real
+    // for API-key accounts instead of replying "skipped".
+    const health = await refreshModelDiscoveryRuntimeHealth(accountId);
+    if (!health) {
+      return {
+        accountId,
+        username,
+        siteName,
+        status: 'failed',
+        state: 'unknown',
+        message: '账号不存在',
+      };
+    }
     return {
       accountId,
       username,
       siteName,
-      status: 'skipped',
-      state: 'unknown',
-      message: '仅代理账号不支持会话健康检查',
+      status: health.state === 'unhealthy' ? 'failed' : 'success',
+      state: health.state,
+      message: health.reason,
     };
   }
 

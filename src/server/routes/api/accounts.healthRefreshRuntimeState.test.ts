@@ -229,7 +229,7 @@ describe('accounts health refresh runtime state', () => {
     }
   }, 1000);
 
-  it('skips runtime refresh for proxy-only accounts', async () => {
+  it('evaluates a proxy-only account from its model list instead of skipping it', async () => {
     const site = await db.insert(schema.sites).values({
       name: 'Proxy Site',
       url: 'https://proxy.example.com',
@@ -264,15 +264,58 @@ describe('accounts health refresh runtime state', () => {
     };
 
     expect(body.success).toBe(true);
-    expect(body.summary).toMatchObject({
-      total: 1,
-      skipped: 1,
-      failed: 0,
+    // No session to probe, but the account still gets a verdict: an expired
+    // API-key credential is reported as such instead of "skipped/unknown",
+    // which left the row stuck on whatever the last discovery wrote.
+    expect(body.summary).toMatchObject({ total: 1, failed: 1 });
+    expect(body.results[0]).toMatchObject({ status: 'failed', state: 'unhealthy' });
+    expect(body.results[0]!.message).toContain('API Key');
+    expect(refreshBalanceMock).not.toHaveBeenCalled();
+  });
+
+  it('marks a proxy-only account with an available model list healthy', async () => {
+    const site = await db.insert(schema.sites).values({
+      name: 'Proxy Site 2',
+      url: 'https://proxy2.example.com',
+      platform: 'new-api',
+    }).returning().get();
+
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id,
+      username: null,
+      accessToken: '',
+      status: 'active',
+      extraConfig: JSON.stringify({
+        credentialMode: 'apikey',
+        runtimeHealth: {
+          state: 'unhealthy',
+          reason: '模型获取失败：未获取到可用模型',
+          source: 'model-discovery',
+          checkedAt: '2026-12-01T00:00:00.000Z',
+        },
+      }),
+    }).returning().get();
+
+    await db.insert(schema.modelAvailability).values({
+      accountId: account.id,
+      modelName: 'gpt-5',
+      available: true,
+    }).run();
+
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/accounts/health/refresh',
+      payload: { accountId: account.id, wait: true },
     });
-    expect(body.results[0]).toMatchObject({
-      status: 'skipped',
-      state: 'unknown',
-    });
+
+    expect(response.statusCode).toBe(200);
+    const body = response.json() as {
+      summary: { healthy: number; failed: number };
+      results: Array<{ status: string; state: string; message: string }>;
+    };
+    expect(body.summary.healthy).toBe(1);
+    expect(body.results[0]).toMatchObject({ status: 'success', state: 'healthy' });
+    expect(body.results[0]!.message).toContain('可用模型 1 个');
     expect(refreshBalanceMock).not.toHaveBeenCalled();
   });
 

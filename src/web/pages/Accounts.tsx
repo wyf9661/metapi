@@ -765,6 +765,9 @@ export default function Accounts({ siteId: filterSiteId }: AccountsProps = {}) {
         toast.error(tr('模型禁用设置已保存，但路由重建失败，请手动刷新路由'));
       }
       closeModelModal();
+      // The saved list is what the row's runtime-health badge is derived from
+      // server-side, so reload instead of leaving the pre-save state on screen.
+      load(true);
     } catch (e) {
       const eMessage = e instanceof Error ? e.message : String(e);
       toast.error(eMessage || tr('保存失败'));
@@ -793,6 +796,7 @@ export default function Accounts({ siteId: filterSiteId }: AccountsProps = {}) {
         await loadModelModalModels(modelModal.account, {
           refreshUpstream: false,
         });
+        load(true);
       } else {
         toast.error(res.message || tr('手动添加模型失败'));
       }
@@ -818,6 +822,7 @@ export default function Accounts({ siteId: filterSiteId }: AccountsProps = {}) {
         await loadModelModalModels(modelModal.account, {
           refreshUpstream: false,
         });
+        load(true);
       } else {
         toast.error(res.message || tr('删除手动模型失败'));
       }
@@ -2387,7 +2392,7 @@ export default function Accounts({ siteId: filterSiteId }: AccountsProps = {}) {
                                   style={{ fontSize: 11 }}
                                   data-tooltip={health.reason}
                                 >
-                                  {tr('刷新失败，显示上次结果')}
+                                  {tr('模型列表为上次结果')}
                                 </StatusText>
                               )}
                             </div>
@@ -2648,7 +2653,7 @@ export default function Accounts({ siteId: filterSiteId }: AccountsProps = {}) {
                                       data-tooltip={health.reason}
                                       title={health.reason}
                                     >
-                                      {tr('刷新失败，显示上次结果')}
+                                      {tr('模型列表为上次结果')}
                                     </StatusText>
                                   )}
                                 </div>
