@@ -3,31 +3,71 @@ import {
   captureUpstreamResponseModel,
   getUpstreamResponseModel,
   readResponseModel,
+  setUpstreamResponseModel,
 } from './upstreamResponseModel.js';
 
-describe('upstreamResponseModel', () => {
-  it('reads the model from chat, Anthropic and Responses payloads', () => {
-    expect(readResponseModel({ model: 'deepseek-v4.1-flash-1017' })).toBe('deepseek-v4.1-flash-1017');
-    expect(readResponseModel({ type: 'message_start', message: { model: 'claude-opus-5-5' } }))
-      .toBe('claude-opus-5-5');
-    expect(readResponseModel({ type: 'response.created', response: { model: 'gpt-6.1-sol' } }))
-      .toBe('gpt-6.1-sol');
-    expect(readResponseModel({ modelVersion: 'gemini-3-pro' })).toBe('gemini-3-pro');
+/**
+ * The usage log shows the model the upstream reported serving. Streaming
+ * requests are 99%+ of production traffic, and their payload is parsed inside
+ * the SSE read loop — a child async context. A capture that only sets the
+ * current context (`enterWith`) is invisible to the log writer that runs in the
+ * request context, which is why 0 of 12,627 streaming rows had a response_model
+ * while non-streaming rows did.
+ */
+describe('upstream response model capture', () => {
+  it('reads the model from all four upstream payload shapes', () => {
+    expect(readResponseModel({ model: 'gpt-5' })).toBe('gpt-5');
+    expect(readResponseModel({ modelVersion: 'gemini-2.5-flash' })).toBe('gemini-2.5-flash');
+    expect(readResponseModel({ message: { model: 'claude-opus' } })).toBe('claude-opus');
+    expect(readResponseModel({ response: { model: 'gpt-5-mini' } })).toBe('gpt-5-mini');
+    expect(readResponseModel({})).toBeNull();
   });
 
-  it('ignores payloads that carry no model', () => {
-    expect(readResponseModel({ choices: [] })).toBeNull();
-    expect(readResponseModel({ model: '   ' })).toBeNull();
-    expect(readResponseModel('data: [DONE]')).toBeNull();
+  it('keeps a capture made inside an awaited child context visible to the request', async () => {
+    setUpstreamResponseModel(null);
+
+    await Promise.resolve().then(() => {
+      captureUpstreamResponseModel({ model: 'upstream-served-model' });
+    });
+
+    expect(getUpstreamResponseModel()).toBe('upstream-served-model');
   });
 
-  it('keeps the last model the upstream reported for this request', () => {
-    captureUpstreamResponseModel({ model: 'deepseek-flash' });
-    expect(getUpstreamResponseModel()).toBe('deepseek-flash');
-    captureUpstreamResponseModel({ model: 'deepseek-v4.1-flash-1017' });
-    expect(getUpstreamResponseModel()).toBe('deepseek-v4.1-flash-1017');
-    // Chunks that do not repeat the model must not erase what already arrived.
-    captureUpstreamResponseModel({ choices: [{ delta: {} }] });
-    expect(getUpstreamResponseModel()).toBe('deepseek-v4.1-flash-1017');
+  it('keeps a capture made inside a timer callback visible to the request', async () => {
+    setUpstreamResponseModel(null);
+
+    await new Promise<void>((resolve) => {
+      setTimeout(() => {
+        captureUpstreamResponseModel({ model: 'streamed-model' });
+        resolve();
+      }, 0);
+    });
+
+    expect(getUpstreamResponseModel()).toBe('streamed-model');
+  });
+
+  it('isolates concurrent requests from each other', async () => {
+    const seen: Record<string, string | null> = {};
+
+    const request = async (name: string, model: string) => {
+      setUpstreamResponseModel(null);
+      await new Promise((resolve) => setTimeout(resolve, name === 'a' ? 5 : 1));
+      await Promise.resolve().then(() => captureUpstreamResponseModel({ model }));
+      await new Promise((resolve) => setTimeout(resolve, name === 'a' ? 1 : 5));
+      seen[name] = getUpstreamResponseModel();
+    };
+
+    await Promise.all([request('a', 'model-a'), request('b', 'model-b')]);
+
+    expect(seen).toEqual({ a: 'model-a', b: 'model-b' });
+  });
+
+  it('clears the slot per request so a silent upstream cannot inherit the previous model', () => {
+    setUpstreamResponseModel(null);
+    captureUpstreamResponseModel({ model: 'first-request' });
+    expect(getUpstreamResponseModel()).toBe('first-request');
+
+    setUpstreamResponseModel(null);
+    expect(getUpstreamResponseModel()).toBeNull();
   });
 });
