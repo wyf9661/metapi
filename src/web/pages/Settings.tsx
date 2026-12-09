@@ -336,6 +336,11 @@ export default function Settings() {
     fontWeight: 600,
     color: 'var(--color-text-secondary)',
   };
+  const settingsModernGroupTitleStyle: React.CSSProperties = {
+    fontSize: 12,
+    fontWeight: 600,
+    color: 'var(--color-text-secondary)',
+  };
   const settingsModernFieldHintStyle: React.CSSProperties = {
     fontSize: 12,
     lineHeight: 1.7,
@@ -388,7 +393,6 @@ export default function Settings() {
     };
   };
 
-  const proxyTransportModeLabel = runtime.codexUpstreamWebsocketEnabled ? tr('上游 WebSocket 已启用') : tr('HTTP 优先');
   const proxyTransportQueueLabel = `${tr('会话池')} ${runtime.proxySessionChannelConcurrencyLimit} ${tr('并发')} / ${runtime.proxySessionChannelQueueWaitMs}ms`;
 
   const syncPayloadRuleDraftsFromObject = (value: unknown) => {
@@ -1533,30 +1537,15 @@ export default function Settings() {
         <div className="card animate-slide-up stagger-4" style={{ ...settingsModernCardStyle, order: 6, gridColumn: '1 / -1' }} data-settings-card="proxy-transport">
           <div style={settingsModernHeaderStyle}>
             <div style={settingsModernTitleBlockStyle}>
-              <div style={settingsModernTitleStyle}>{tr('Codex 上游传输与会话并发')}</div>
-              <div style={settingsModernDescriptionStyle}>{tr('默认采用 HTTP 优先。只有这里开启后，metapi 才会在 Codex 请求上尝试把上游升级为 WebSocket。下游 Codex 客户端也必须同时启用 `/v1/responses` websocket，单开这里不会生效。')}</div>
+              <div style={settingsModernTitleStyle}>{tr('上游传输、上下文路由与会话并发')}</div>
+              <div style={settingsModernDescriptionStyle}>{tr('上游一律 HTTP 优先。这里管三件事：流式请求是否索引用量帧、Compact 不支持时是否回退普通 Responses、以及按请求大小过滤候选站点与按会话限制通道并发。')}</div>
             </div>
             <div style={settingsModernPillRowStyle}>
-              <span style={getSettingsPillStyle(runtime.codexUpstreamWebsocketEnabled ? 'primary' : 'neutral')}>
-                {proxyTransportModeLabel}
-              </span>
               <span style={getSettingsPillStyle('neutral')}>
                 {proxyTransportQueueLabel}
               </span>
             </div>
           </div>
-          <label style={settingsModernToggleStyle}>
-            <div style={settingsModernToggleCopyStyle}>
-              <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--color-text-secondary)' }}>{tr('允许 metapi 到 Codex 上游使用 WebSocket')}</span>
-              <span style={{ fontSize: 12, lineHeight: 1.7, color: 'var(--color-text-muted)' }}>{tr('仅在下游 Codex 客户端已同步开启 `/v1/responses` websocket 时启用；否则仍按 HTTP 优先执行。')}</span>
-            </div>
-            <input
-              type="checkbox"
-              checked={runtime.codexUpstreamWebsocketEnabled}
-              onChange={(e) => setRuntime((prev) => ({ ...prev, codexUpstreamWebsocketEnabled: e.target.checked }))}
-              style={{ width: 16, height: 16, marginTop: 2, flexShrink: 0 }}
-            />
-          </label>
           <label style={settingsModernToggleStyle}>
             <div style={settingsModernToggleCopyStyle}>
               <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--color-text-secondary)' }}>{tr('Compact 明确不支持时回退到普通 Responses')}</span>
@@ -1581,8 +1570,9 @@ export default function Settings() {
               style={{ width: 16, height: 16, marginTop: 2, flexShrink: 0 }}
             />
           </label>
+          <div style={{ ...settingsModernGroupTitleStyle, marginTop: 4 }}>{tr('上下文感知路由')}</div>
           <div style={settingsModernFieldCardStyle}>
-            <div style={settingsModernFieldLabelStyle}>{tr('上下文感知路由')}</div>
+            <div style={settingsModernFieldLabelStyle}>{tr('过滤策略')}</div>
             <select
               value={runtime.contextAwareRouting}
               onChange={(e) => {
@@ -1640,6 +1630,7 @@ export default function Settings() {
               <div style={settingsModernFieldHintStyle}>{tr('请求未携带 max_tokens 时，按此预算计入上下文需求。')}</div>
             </div>
           </ResponsiveFormGrid>
+          <div style={{ ...settingsModernGroupTitleStyle, marginTop: 4 }}>{tr('会话并发')}</div>
           <ResponsiveFormGrid columns={2}>
             <div style={settingsModernFieldCardStyle}>
               <div style={settingsModernFieldLabelStyle}>{tr('会话通道并发上限')}</div>
@@ -1687,9 +1678,13 @@ export default function Settings() {
             </button>
           </div>
         </div>
-        <div className="card animate-slide-up stagger-8" style={{ padding: 20, gridColumn: '1 / -1', order: 8 }}>
-          <div style={{ fontWeight: 600, fontSize: 14, marginBottom: 10 }}>{tr('路由策略')}</div>
-          <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 12 }}>{tr('先选择预设策略，只有需要精调时再展开高级参数。')}</div>
+        <div className="card animate-slide-up stagger-8" style={{ ...settingsModernCardStyle, order: 8, gridColumn: '1 / -1' }} data-settings-card="routing-strategy">
+          <div style={settingsModernHeaderStyle}>
+            <div style={settingsModernTitleBlockStyle}>
+              <div style={settingsModernTitleStyle}>{tr('路由策略')}</div>
+              <div style={settingsModernDescriptionStyle}>{tr('先选择预设策略，只有需要精调时再展开高级参数。')}</div>
+            </div>
+          </div>
           <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: isMobile ? 12 : 28, alignItems: 'start' }}>
           <div>
           <div style={{ marginBottom: 12 }}>
@@ -1734,18 +1729,46 @@ export default function Settings() {
             <div style={{ fontSize: 12, color: 'var(--color-text-muted)', lineHeight: 1.7, marginTop: 6 }}>{tr('默认 0.15（15%）。首次请求有一定概率跳过会话粘性和上次成功记录，直接进入加权均衡选路。设为 0 关闭探测、1 每次都探测。')}</div>
           </div>
           <div style={{ marginBottom: 12 }}>
-            <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 6 }}>{tr('并发分散路由（并发请求避开占用中的通道）')}</div>
-            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 13, cursor: 'pointer' }}>
-              <input
-                type="checkbox"
-                checked={runtime.proxyConcurrencySpreadEnabled !== false}
-                onChange={(e) => setRuntime((prev) => ({
+            <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 6 }}>{tr('首字超时上限（无首包 / 首 token）')}</div>
+            <input
+              type="number"
+              min={0}
+              step={1}
+              aria-label={tr('首字超时秒数')}
+              value={runtime.proxyFirstByteTimeoutSec}
+              onChange={(e) => {
+                const nextValue = Number(e.target.value);
+                setRuntime((prev) => ({
                   ...prev,
-                  proxyConcurrencySpreadEnabled: e.target.checked,
-                }))}
-                style={{ width: 15, height: 15, accentColor: 'var(--color-primary)' }}
-              />{tr('并发大于 1 时，第二路请求改挑空闲的另一条通道（不同站点优先）')}</label>
-            <div style={{ fontSize: 12, color: 'var(--color-text-muted)', lineHeight: 1.7, marginTop: 6 }}>{tr('默认开启。粘性/上次成功通道正在服务请求时，第二路并发改走空闲候选，避免单站点瞬时 RPM 过高；并发为 1 时行为完全不变。')}</div>
+                  proxyFirstByteTimeoutSec: Number.isFinite(nextValue) && nextValue >= 0
+                    ? Math.trunc(nextValue)
+                    : prev.proxyFirstByteTimeoutSec,
+                }));
+              }}
+              style={inputStyle}
+            />
+            <div style={{ fontSize: 12, color: 'var(--color-text-muted)', lineHeight: 1.7, marginTop: 6 }}>{tr('这是上限，不是固定等待：实际窗口按站点近期首字速度自适应，不会超过该值；无历史样本时按该值等待。`0` 表示关闭。')}</div>
+          </div>
+          <div style={{ marginBottom: 12 }}>
+            <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 6 }}>{tr('首字窗口下限')}</div>
+            <input
+              type="number"
+              min={0}
+              step={1}
+              aria-label={tr('首字窗口下限秒数')}
+              value={runtime.proxyFirstByteWindowFloorSec}
+              onChange={(e) => {
+                const nextValue = Number(e.target.value);
+                setRuntime((prev) => ({
+                  ...prev,
+                  proxyFirstByteWindowFloorSec: Number.isFinite(nextValue) && nextValue >= 0
+                    ? Math.trunc(nextValue)
+                    : prev.proxyFirstByteWindowFloorSec,
+                }));
+              }}
+              style={inputStyle}
+            />
+            <div style={{ fontSize: 12, color: 'var(--color-text-muted)', lineHeight: 1.7, marginTop: 6 }}>{tr('自适应窗口不会低于该值。推理模型的首字常在 10-20 秒，下限太低会把它们的正常回答当作超时。默认 30 秒；`0` 表示不设下限。')}</div>
           </div>
           </div>
           <div>
@@ -1805,55 +1828,20 @@ export default function Settings() {
             </div>
             <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginTop: 6, lineHeight: 1.6 }}>{tr('支持秒、分钟、小时、天。只封顶普通失败与轮询分级冷却；429 限额类冷却仍优先遵循上游 reset 提示，避免过早重试。')}</div>
           </div>
-          </div>
-          </div>
-
-          <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: isMobile ? 12 : 28, alignItems: 'start' }}>
-          <div>
           <div style={{ marginBottom: 12 }}>
-            <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 6 }}>{tr('首字超时上限（无首包 / 首 token）')}</div>
-            <input
-              type="number"
-              min={0}
-              step={1}
-              aria-label={tr('首字超时秒数')}
-              value={runtime.proxyFirstByteTimeoutSec}
-              onChange={(e) => {
-                const nextValue = Number(e.target.value);
-                setRuntime((prev) => ({
+            <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 6 }}>{tr('并发分散路由（并发请求避开占用中的通道）')}</div>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 13, cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={runtime.proxyConcurrencySpreadEnabled !== false}
+                onChange={(e) => setRuntime((prev) => ({
                   ...prev,
-                  proxyFirstByteTimeoutSec: Number.isFinite(nextValue) && nextValue >= 0
-                    ? Math.trunc(nextValue)
-                    : prev.proxyFirstByteTimeoutSec,
-                }));
-              }}
-              style={inputStyle}
-            />
-            <div style={{ fontSize: 12, color: 'var(--color-text-muted)', lineHeight: 1.7, marginTop: 6 }}>{tr('这是上限，不是固定等待：实际窗口按站点近期首字速度自适应，不会超过该值；无历史样本时按该值等待。`0` 表示关闭。')}</div>
+                  proxyConcurrencySpreadEnabled: e.target.checked,
+                }))}
+                style={{ width: 15, height: 15, accentColor: 'var(--color-primary)' }}
+              />{tr('并发大于 1 时，第二路请求改挑空闲的另一条通道（不同站点优先）')}</label>
+            <div style={{ fontSize: 12, color: 'var(--color-text-muted)', lineHeight: 1.7, marginTop: 6 }}>{tr('默认开启。粘性/上次成功通道正在服务请求时，第二路并发改走空闲候选，避免单站点瞬时 RPM 过高；并发为 1 时行为完全不变。')}</div>
           </div>
-          <div style={{ marginBottom: 12 }}>
-            <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 6 }}>{tr('首字窗口下限')}</div>
-            <input
-              type="number"
-              min={0}
-              step={1}
-              aria-label={tr('首字窗口下限秒数')}
-              value={runtime.proxyFirstByteWindowFloorSec}
-              onChange={(e) => {
-                const nextValue = Number(e.target.value);
-                setRuntime((prev) => ({
-                  ...prev,
-                  proxyFirstByteWindowFloorSec: Number.isFinite(nextValue) && nextValue >= 0
-                    ? Math.trunc(nextValue)
-                    : prev.proxyFirstByteWindowFloorSec,
-                }));
-              }}
-              style={inputStyle}
-            />
-            <div style={{ fontSize: 12, color: 'var(--color-text-muted)', lineHeight: 1.7, marginTop: 6 }}>{tr('自适应窗口不会低于该值。推理模型的首字常在 10-20 秒，下限太低会把它们的正常回答当作超时。默认 30 秒；`0` 表示不设下限。')}</div>
-          </div>
-          </div>
-          <div style={{ paddingTop: 2 }}>
           <label style={{ display: 'flex', alignItems: 'flex-start', gap: 10, marginBottom: 12, cursor: 'pointer' }}>
             <input
               type="checkbox"

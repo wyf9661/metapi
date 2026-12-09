@@ -85,7 +85,7 @@ describe('Settings proxy transport', () => {
     vi.clearAllMocks();
   });
 
-  it('saves codex upstream websocket and session lease settings from the settings page', async () => {
+  it('saves transport, context-routing and session lease settings from the settings page', async () => {
     let root!: ReactTestRenderer;
     try {
       await act(async () => {
@@ -103,15 +103,11 @@ describe('Settings proxy transport', () => {
         node.type === 'div'
         && node.props['data-settings-card'] === 'proxy-transport'
       ));
-      expect(collectText(proxyTransportCard)).toContain('HTTP 优先');
+      expect(collectText(proxyTransportCard)).toContain('上游一律 HTTP 优先');
       expect(collectText(proxyTransportCard)).toContain('会话池 4 并发 / 3200ms');
-
-      const websocketToggleLabel = root.root.find((node) => (
-        node.type === 'label'
-        && collectText(node).includes('允许 metapi 到 Codex 上游使用 WebSocket')
-      ));
-      const websocketToggle = websocketToggleLabel.findByType('input');
-      expect(websocketToggle.props.checked).toBe(false);
+      // The Codex-upstream WebSocket upgrade is not exposed any more: this
+      // deployment has no codex-platform site, so the toggle was inert.
+      expect(collectText(proxyTransportCard)).not.toContain('允许 metapi 到 Codex 上游使用 WebSocket');
 
       const compactFallbackToggleLabel = root.root.find((node) => (
         node.type === 'label'
@@ -132,13 +128,11 @@ describe('Settings proxy transport', () => {
       ));
 
       await act(async () => {
-        websocketToggle.props.onChange({ target: { checked: true } });
         compactFallbackToggle.props.onChange({ target: { checked: true } });
         concurrencyInput.props.onChange({ target: { value: '6' } });
         queueWaitInput.props.onChange({ target: { value: '4200' } });
       });
 
-      expect(collectText(proxyTransportCard)).toContain('上游 WebSocket 已启用');
       expect(collectText(proxyTransportCard)).toContain('会话池 6 并发 / 4200ms');
 
       const saveButton = root.root.find((node) => (
@@ -152,7 +146,7 @@ describe('Settings proxy transport', () => {
       await flushMicrotasks();
 
       expect(apiMock.updateRuntimeSettings).toHaveBeenCalledWith({
-        codexUpstreamWebsocketEnabled: true,
+        codexUpstreamWebsocketEnabled: false,
         streamIncludeUsageEnabled: true,
         contextAwareRouting: 'exclude_known',
         contextRoutingDefaultOutputTokens: 8192,
