@@ -83,9 +83,9 @@ describe('site favicon proxy routing', () => {
     expect(response.statusCode).toBe(200);
     expect(response.body).toBe(svg);
     const { ProxyAgent } = await import('undici');
-    // Page first (the mock answers every URL with an image, so the document is
-    // not HTML and declares nothing), then the conventional /favicon.ico.
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    // The /api/status probe and the page answer with an image (so neither is a
+    // panel nor HTML), then the conventional /favicon.ico.
+    expect(fetchMock).toHaveBeenCalledTimes(3);
     expect(fetchMock.mock.calls[0][1].dispatcher).toBeInstanceOf(ProxyAgent);
   });
 
@@ -120,8 +120,8 @@ describe('site favicon proxy routing', () => {
 
     expect(response.statusCode).toBe(200);
     expect(response.body).toBe(svg);
-    // page (404) -> /favicon.ico (307) -> /favicon.ico?ready=1 (200)
-    expect(fetchMock).toHaveBeenCalledTimes(3);
+    // status probe (404) -> page (404) -> /favicon.ico (307) -> /favicon.ico?ready=1 (200)
+    expect(fetchMock).toHaveBeenCalledTimes(4);
     const { ProxyAgent } = await import('undici');
     for (const [, init] of fetchMock.mock.calls) {
       expect(init.dispatcher).toBeInstanceOf(ProxyAgent);
@@ -144,9 +144,10 @@ describe('site favicon proxy routing', () => {
 
     const response = await app.inject('/api/site-favicon?url=https%3A%2F%2Fsite.example.com');
     expect(response.statusCode).toBe(200);
-    // page (302 -> cdn) then /favicon.ico (302 -> cdn); the page hop returns an
-    // image, so nothing is parsed out of it.
-    expect(fetchMock).toHaveBeenCalledTimes(4);
+    // the status probe (302 -> cdn), the page (302 -> cdn) then /favicon.ico
+    // (302 -> cdn); every hop onto the CDN returns an image, so nothing is
+    // parsed out of it.
+    expect(fetchMock).toHaveBeenCalledTimes(6);
     const { ProxyAgent } = await import('undici');
     const [originInit, cdnInit] = [fetchMock.mock.calls[0][1], fetchMock.mock.calls[1][1]];
     expect(originInit.dispatcher).toBeInstanceOf(ProxyAgent);
@@ -179,12 +180,13 @@ describe('site favicon proxy routing', () => {
     expect(response.statusCode).toBe(200);
     expect(response.headers['x-favicon-source']).toBe('https://cdn.example.com/logo.svg');
     const { ProxyAgent } = await import('undici');
-    // Exactly two requests: the document, then the icon it declares. No static
-    // path is guessed first, and none is guessed afterwards either.
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    // Exactly three requests: the /api/status probe, the document, then the
+    // icon it declares. No static path is guessed first, none afterwards.
+    expect(fetchMock).toHaveBeenCalledTimes(3);
     expect(fetchMock.mock.calls[0][1].dispatcher).toBeInstanceOf(ProxyAgent);
-    expect(fetchMock.mock.calls[1][1].dispatcher).toBeDefined();
-    expect(fetchMock.mock.calls[1][1].dispatcher).not.toBeInstanceOf(ProxyAgent);
+    expect(fetchMock.mock.calls[1][1].dispatcher).toBeInstanceOf(ProxyAgent);
+    expect(fetchMock.mock.calls[2][1].dispatcher).toBeDefined();
+    expect(fetchMock.mock.calls[2][1].dispatcher).not.toBeInstanceOf(ProxyAgent);
   });
 
   it('never retries directly after the configured proxy fails', async () => {
@@ -196,8 +198,8 @@ describe('site favicon proxy routing', () => {
 
     const response = await app.inject('/api/site-favicon?url=https%3A%2F%2Fsite.example.com');
     expect(response.statusCode).toBe(404);
-    // page + /favicon.ico + the four non-standard compatibility paths
-    expect(fetchMock).toHaveBeenCalledTimes(6);
+    // the /api/status probe + page + /favicon.ico + the four compatibility paths
+    expect(fetchMock).toHaveBeenCalledTimes(7);
     const { ProxyAgent } = await import('undici');
     for (const [, init] of fetchMock.mock.calls) expect(init.dispatcher).toBeInstanceOf(ProxyAgent);
   });
@@ -208,7 +210,7 @@ describe('site favicon proxy routing', () => {
     }).run();
     const response = await app.inject('/api/site-favicon?url=https%3A%2F%2Fsite.example.com');
     expect(response.statusCode).toBe(200);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
     expect(fetchMock.mock.calls[0][1].dispatcher).toBeUndefined();
   });
 
@@ -284,8 +286,9 @@ describe('site favicon proxy routing', () => {
     expect(response.statusCode).toBe(200);
     expect(response.headers['x-favicon-cache']).toBe('MISS');
     expect((await app.inject(requestUrl)).headers['x-favicon-cache']).toBe('HIT');
-    // 6 misses while direct, then page + .ico through the proxy
-    expect(fetchMock).toHaveBeenCalledTimes(8);
+    // 7 misses while direct (probe + page + .ico + four compat paths), then
+    // probe + page + .ico through the proxy
+    expect(fetchMock).toHaveBeenCalledTimes(10);
   });
 
   it('rejects an icon download that exceeds the byte cap while streaming', async () => {
@@ -365,7 +368,7 @@ describe('site favicon proxy routing', () => {
       // The configured origin keeps the system proxy; the hop onto another host
       // does not — that address is only ever checked at connect time.
       expect(fetchMock.mock.calls[0][1].dispatcher).toBeInstanceOf(ProxyAgent);
-      const [, cdnInit] = fetchMock.mock.calls[1];
+      const [, cdnInit] = fetchMock.mock.calls[2];
       expect(cdnInit.dispatcher).toBeInstanceOf(Agent);
       expect(cdnInit.dispatcher).not.toBeInstanceOf(ProxyAgent);
     } finally {
@@ -455,7 +458,7 @@ describe('site favicon proxy routing', () => {
     expect(response.statusCode).toBe(200);
     expect(response.body).toBe(svg);
     expect(response.headers['x-favicon-source']).toBe('https://declared.example.com/brand.svg');
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
   it('uses an inline declared icon instead of probing paths', async () => {
@@ -474,7 +477,7 @@ describe('site favicon proxy routing', () => {
     expect(response.statusCode).toBe(200);
     expect(response.body).toBe('inline-bytes');
     expect(response.headers['x-favicon-source']).toBe('data:uri');
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it('probes non-standard logo paths only after the page and /favicon.ico fail', async () => {
@@ -489,8 +492,8 @@ describe('site favicon proxy routing', () => {
     const response = await app.inject('/api/site-favicon?url=https%3A%2F%2Flegacy.example.com');
     expect(response.statusCode).toBe(200);
     expect(response.headers['x-favicon-source']).toBe('/favicon.png');
-    // page, /favicon.ico, then the first compatibility candidate
-    expect(fetchMock).toHaveBeenCalledTimes(3);
+    // the /api/status probe, page, /favicon.ico, then the first compatibility candidate
+    expect(fetchMock).toHaveBeenCalledTimes(4);
   });
 
   it('serves a declared oversized inline icon instead of an undeclared /favicon.ico', async () => {
@@ -519,8 +522,8 @@ describe('site favicon proxy routing', () => {
     expect(response.statusCode).toBe(200);
     expect(response.headers['x-favicon-source']).toBe('data:uri');
     expect(response.rawPayload.equals(bytes)).toBe(true);
-    // page only: a declared icon never falls through to path guessing.
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    // the probe + the page only: a declared icon never falls through to guessing.
+    expect(fetchMock).toHaveBeenCalledTimes(2);
     // The deferral must not lengthen the browser cache: one hour, like any
     // other icon this proxy serves.
     expect(response.headers['cache-control']).toBe('public, max-age=3600');
@@ -549,9 +552,9 @@ describe('site favicon proxy routing', () => {
     expect(response.statusCode).toBe(200);
     expect(response.body).toBe(svg);
     expect(response.headers['x-favicon-source']).toBe('https://inline-only.example.com/brand.svg');
-    // page + the declared URL icon; the deferred blob is never decoded into a
-    // response while a real URL icon is available.
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    // the probe + page + the declared URL icon; the deferred blob is never
+    // decoded into a response while a real URL icon is available.
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
   it('caps how large a deferred inline icon may be', async () => {
@@ -590,8 +593,9 @@ describe('site favicon proxy routing', () => {
     // used to mean ten page fetches (measured ~6-8s wall before this).
     const responses = await Promise.all(Array.from({ length: 8 }, () => app.inject(requestUrl)));
     expect(responses.every((response) => response.statusCode === 200)).toBe(true);
-    // One page read + one /favicon.ico hit for the whole burst — not eight.
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    // One probe + one page read + one /favicon.ico hit for the whole burst —
+    // not eight of each.
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
   it('answers from the on-disk cache after the in-memory cache is dropped (restart)', async () => {
@@ -612,5 +616,167 @@ describe('site favicon proxy routing', () => {
     expect(second.rawPayload.equals(first.rawPayload)).toBe(true);
     // No upstream traffic at all — the disk layer answered.
     expect(fetchMock.mock.calls.length).toBe(callsAfterFirst);
+  });
+
+  describe('panel logo from /api/status', () => {
+    // A new-api or one-api site names its real logo only in /api/status, which
+    // its page's script reads to set the tab's icon; the page itself names the
+    // panel's default /favicon.ico, the same on every such site. Observed live
+    // across six relays sharing one default .ico while magpie served each
+    // site's real logo from the same endpoint.
+    const statusJson = (data: Record<string, unknown>) => new Response(
+      JSON.stringify({ success: true, data }),
+      { headers: { 'content-type': 'application/json' } },
+    );
+
+    it('serves the logo a panel names in /api/status over the declared default', async () => {
+      await db.insert(schema.sites).values({
+        name: 'panel-site', url: 'https://panel.example.com', platform: 'new-api',
+        proxyUrl: 'http://127.0.0.1:9876',
+      }).run();
+      fetchMock.mockImplementation(async (url) => {
+        const target = String(url);
+        if (target === 'https://panel.example.com/api/status') {
+          return statusJson({ system_name: 'Panel Relay', logo: 'https://cdn.example.com/panel-logo.svg' });
+        }
+        if (target === 'https://panel.example.com/') {
+          return new Response('<link rel="icon" href="/favicon.ico">', {
+            headers: { 'content-type': 'text/html' },
+          });
+        }
+        if (target === 'https://cdn.example.com/panel-logo.svg') {
+          return new Response(svg, { headers: { 'content-type': 'image/svg+xml' } });
+        }
+        return new Response('', { status: 404 });
+      });
+
+      const response = await app.inject('/api/site-favicon?url=https%3A%2F%2Fpanel.example.com');
+      expect(response.statusCode).toBe(200);
+      expect(response.body).toBe(svg);
+      expect(response.headers['x-favicon-source']).toBe('https://cdn.example.com/panel-logo.svg');
+      // The probe and the logo it names: the page is never read, because the
+      // panel already answered with the picture its script would set.
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('serves an inline data: logo from /api/status', async () => {
+      await db.insert(schema.sites).values({
+        name: 'inline-panel-site', url: 'https://inlinepanel.example.com', platform: 'new-api',
+      }).run();
+      const inline = 'data:image/png;base64,' + Buffer.from('panel-inline').toString('base64');
+      fetchMock.mockImplementation(async (url) => String(url) === 'https://inlinepanel.example.com/api/status'
+        ? statusJson({ system_name: 'Inline Panel', logo: inline })
+        : new Response('', { status: 404 }));
+
+      const response = await app.inject('/api/site-favicon?url=https%3A%2F%2Finlinepanel.example.com');
+      expect(response.statusCode).toBe(200);
+      expect(response.body).toBe('panel-inline');
+      expect(response.headers['x-favicon-source']).toBe('data:uri');
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('resolves a relative panel logo against the URL the status was served from', async () => {
+      await db.insert(schema.sites).values({
+        name: 'relative-panel-site', url: 'https://relativepanel.example.com', platform: 'new-api',
+      }).run();
+      fetchMock.mockImplementation(async (url) => {
+        const target = String(url);
+        if (target === 'https://relativepanel.example.com/api/status') {
+          return new Response('', { status: 302, headers: { location: '/api/status/' } });
+        }
+        if (target === 'https://relativepanel.example.com/api/status/') {
+          const response = statusJson({ system_name: 'Relative Panel', logo: 'x/rel.png' });
+          // undici's Response carries the URL it was fetched from; a mock must
+          // say so for the resolution against the final URL to be observable.
+          Object.defineProperty(response, 'url', { value: 'https://relativepanel.example.com/api/status/' });
+          return response;
+        }
+        if (target === 'https://relativepanel.example.com/api/status/x/rel.png') {
+          return new Response(svg, { headers: { 'content-type': 'image/svg+xml' } });
+        }
+        return new Response('', { status: 404 });
+      });
+
+      const response = await app.inject('/api/site-favicon?url=https%3A%2F%2Frelativepanel.example.com');
+      expect(response.statusCode).toBe(200);
+      expect(response.headers['x-favicon-source']).toBe('https://relativepanel.example.com/api/status/x/rel.png');
+      // probe (302) + status/ (200) + the logo it resolves to
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+    });
+
+    it('falls through when /api/status answers as a page instead of a panel', async () => {
+      await db.insert(schema.sites).values({
+        name: 'html-status-site', url: 'https://htmlstatus.example.com', platform: 'new-api',
+      }).run();
+      fetchMock.mockImplementation(async (url) => {
+        const target = String(url);
+        if (target === 'https://htmlstatus.example.com/api/status') {
+          return new Response('<!doctype html><html><body>shell</body></html>', {
+            headers: { 'content-type': 'text/html; charset=utf-8' },
+          });
+        }
+        if (target === 'https://htmlstatus.example.com/favicon.ico') {
+          return new Response(svg, { headers: { 'content-type': 'image/svg+xml' } });
+        }
+        return new Response('', { status: 404 });
+      });
+
+      const response = await app.inject('/api/site-favicon?url=https%3A%2F%2Fhtmlstatus.example.com');
+      expect(response.statusCode).toBe(200);
+      expect(response.headers['x-favicon-source']).toBe('https://htmlstatus.example.com/favicon.ico');
+      // probe (not a panel) + page (404) + /favicon.ico
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+    });
+
+    it('falls through to the declared icon when a panel names no logo', async () => {
+      await db.insert(schema.sites).values({
+        name: 'logoless-panel-site', url: 'https://logolesspanel.example.com', platform: 'new-api',
+      }).run();
+      fetchMock.mockImplementation(async (url) => {
+        const target = String(url);
+        if (target === 'https://logolesspanel.example.com/api/status') {
+          return statusJson({ system_name: 'Logoless Panel', logo: '' });
+        }
+        if (target === 'https://logolesspanel.example.com/') {
+          return new Response('<link rel="icon" href="/favicon.ico">', {
+            headers: { 'content-type': 'text/html' },
+          });
+        }
+        if (target === 'https://logolesspanel.example.com/favicon.ico') {
+          return new Response(svg, { headers: { 'content-type': 'image/svg+xml' } });
+        }
+        return new Response('', { status: 404 });
+      });
+
+      const response = await app.inject('/api/site-favicon?url=https%3A%2F%2Flogolesspanel.example.com');
+      expect(response.statusCode).toBe(200);
+      expect(response.headers['x-favicon-source']).toBe('https://logolesspanel.example.com/favicon.ico');
+      // probe (panel, no logo) + page + /favicon.ico
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+    });
+
+    it('refuses a panel logo on a private host from an untrusted origin', async () => {
+      await db.insert(schema.sites).values({
+        name: 'ssrf-panel-site', url: 'https://ssrfpanel.example.com', platform: 'new-api',
+      }).run();
+      fetchMock.mockImplementation(async (url) => {
+        const target = String(url);
+        if (target === 'https://ssrfpanel.example.com/api/status') {
+          return statusJson({ system_name: 'SSRF Panel', logo: 'http://127.0.0.1:9/evil.png' });
+        }
+        if (target === 'https://ssrfpanel.example.com/favicon.ico') {
+          return new Response(svg, { headers: { 'content-type': 'image/svg+xml' } });
+        }
+        return new Response('', { status: 404 });
+      });
+
+      const response = await app.inject('/api/site-favicon?url=https%3A%2F%2Fssrfpanel.example.com');
+      expect(response.statusCode).toBe(200);
+      expect(response.headers['x-favicon-source']).toBe('https://ssrfpanel.example.com/favicon.ico');
+      // The loopback logo is refused without a single request to it.
+      expect(fetchMock.mock.calls.every(([url]) => new URL(String(url)).hostname === 'ssrfpanel.example.com')).toBe(true);
+      // probe + page (404) + /favicon.ico
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+    });
   });
 });

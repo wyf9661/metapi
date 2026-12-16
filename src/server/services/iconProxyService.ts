@@ -44,6 +44,8 @@ const CACHE_TTL_MS = 12 * 60 * 60 * 1000;
 const NEGATIVE_CACHE_TTL_MS = 10 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 8_000;
 const MAX_HTML_BYTES = 512 * 1024;
+/** Cap the /api/status document a panel probe may read. */
+const PANEL_STATUS_MAX_BYTES = 1 << 20;
 /** Cap any single downloaded icon; a legit favicon is a few KB, not hundreds of MB. */
 const MAX_ICON_BYTES = 512 * 1024;
 const MAX_ICON_REDIRECTS = 5;
@@ -93,8 +95,12 @@ const inflight = new Map<string, Promise<unknown>>();
  * (order, ranking, candidates) or a lobehub icon CDN bump took effect. Bump
  * ICON_DISK_CACHE_VERSION in the same change that alters resolution rules, and
  * every previously written entry is ignored from then on.
+ *
+ * v2: the panel-logo step in lookupSiteFavicon. A v1 entry could hold the
+ * panel's default /favicon.ico for a new-api site the probe now resolves to
+ * the logo the panel actually names.
  */
-const ICON_DISK_CACHE_VERSION = 'v1';
+const ICON_DISK_CACHE_VERSION = 'v2';
 let diskCacheDirReady = false;
 
 function diskCacheDir(): string {
@@ -745,9 +751,9 @@ type DeclaredIconResolution = {
   oversizedInline: IconPayload | null;
 };
 
-async function readHtmlResponseWithinLimit(response: Response): Promise<string | null> {
+async function readTextWithinLimit(response: Response, maxBytes: number): Promise<string | null> {
   const contentLength = Number(response.headers.get('content-length') || '');
-  if (Number.isFinite(contentLength) && contentLength > MAX_HTML_BYTES) {
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
     await response.body?.cancel().catch(() => {});
     return null;
   }
@@ -761,7 +767,7 @@ async function readHtmlResponseWithinLimit(response: Response): Promise<string |
       const { done, value } = await reader.read();
       if (done) break;
       received += value.byteLength;
-      if (received > MAX_HTML_BYTES) {
+      if (received > maxBytes) {
         exceeded = true;
         await reader.cancel().catch(() => {});
         break;
@@ -798,7 +804,7 @@ async function resolveDeclaredPageIcon(
       return none;
     }
 
-    const html = await readHtmlResponseWithinLimit(page);
+    const html = await readTextWithinLimit(page, MAX_HTML_BYTES);
     if (html === null) return none;
     let oversizedInline: IconPayload | null = null;
     for (const candidate of extractIconCandidates(html)) {
@@ -825,6 +831,86 @@ async function resolveDeclaredPageIcon(
   return none;
 }
 
+/**
+ * The identity a new-api or one-api panel keeps in /api/status: the page's
+ * script reads it to set the tab's icon, so a browser ends up with the logo
+ * the panel names there, while the page itself names the panel's default
+ * /favicon.ico — the same on every such site. `panel` is whether the origin
+ * answered as one; `logo` the picture it names (a URL, possibly relative to
+ * `servedFrom`, or an inline data: URI), empty when it names none.
+ */
+type PanelIdentity = {
+  panel: boolean;
+  logo: string;
+  servedFrom: string;
+};
+
+/**
+ * Ask site's /api/status the way magpie's FaviconFor does: a 200 JSON document
+ * with `success: true` and a `system_name` is a panel, and its `logo` is the
+ * picture the page's script would set the tab icon to. Anything else — an HTML
+ * shell, a 404, a timeout, a body over the cap — simply is not a panel, and
+ * the lookup carries on with the page's own declarations.
+ */
+async function fetchPanelIdentity(
+  origin: string,
+  policy: IconFetchPolicy,
+): Promise<PanelIdentity> {
+  const notPanel: PanelIdentity = { panel: false, logo: '', servedFrom: origin };
+  let response: Response | null;
+  try {
+    response = await fetchIconResource(`${origin}/api/status`, origin, policy);
+  } catch {
+    return notPanel;
+  }
+  if (!response) return notPanel;
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
+    return notPanel;
+  }
+  const text = await readTextWithinLimit(response, PANEL_STATUS_MAX_BYTES);
+  if (text === null) return notPanel;
+  let json: { success?: unknown; data?: { system_name?: unknown; logo?: unknown } };
+  try {
+    json = JSON.parse(text);
+  } catch {
+    return notPanel;
+  }
+  if (!json || json.success !== true) return notPanel;
+  const data = json.data;
+  if (!data || typeof data.system_name !== 'string') return notPanel;
+  return {
+    panel: true,
+    logo: typeof data.logo === 'string' ? data.logo.trim() : '',
+    // The URL the status was finally served from, so a relative logo resolves
+    // the way magpie resolves it after redirects.
+    servedFrom: response.url || `${origin}/api/status`,
+  };
+}
+
+/**
+ * The picture a panel's /api/status names, fetched under the same guard as a
+ * declared icon: a data: URI is decoded as one; a URL is resolved against the
+ * status's final URL and re-checked for private hosts unless it is the
+ * configured origin's own (an internal deployment serves its logo on itself).
+ */
+async function resolvePanelLogo(
+  logo: string,
+  servedFrom: string,
+  origin: string,
+  policy: IconFetchPolicy,
+): Promise<IconPayload | null> {
+  if (!logo) return null;
+  if (logo.startsWith('data:')) {
+    return decodeDataUriIcon(logo, MAX_INLINE_ICON_FALLBACK_BYTES);
+  }
+  const resolvedUrl = resolveIconUrl(logo, servedFrom);
+  if (!resolvedUrl) return null;
+  const ownHost = policy.trustedOrigin !== null && resolvedUrl.origin === policy.trustedOrigin;
+  if (!ownHost && (await resolvesToPrivate(resolvedUrl.hostname))) return null;
+  return fetchImage(resolvedUrl, origin, policy);
+}
+
 /** Resolve only an administrator-configured site on the requested origin. */
 export async function resolveFaviconSite(origin: string, siteId?: number) {
   const rows = await db
@@ -845,13 +931,19 @@ export type FaviconLookup =
   | { status: 'forbidden' };
 
 /**
- * Resolve a site's favicon the way a browser does, in four ordered steps:
- *   1. read the page and honour its declared `<link rel="icon">` (any variant,
+ * Resolve a site's favicon the way a browser does, in five ordered steps:
+ *   1. ask `/api/status` the way a new-api or one-api panel's own script does:
+ *      those sites name their real logo only there, the page's script reads it
+ *      to set the tab's icon, and the page itself names the panel's default
+ *      `/favicon.ico` — the same on every such site. A panel that names a logo
+ *      wins before any static candidate; one that names none falls through to
+ *      the steps below, which is what a no-JS browser shows;
+ *   2. read the page and honour its declared `<link rel="icon">` (any variant,
  *      including an absolute CDN URL, an SVG or an inline data URI);
- *   2. accept an oversized inline `data:` icon — the page declared it; the
+ *   3. accept an oversized inline `data:` icon — the page declared it; the
  *      browser shows it, so guessing a legacy path would disagree;
- *   3. fall back to the one conventional path, `/favicon.ico`;
- *   4. only then sweep non-standard logo paths, which browsers never probe.
+ *   4. fall back to the one conventional path, `/favicon.ico`;
+ *   5. only then sweep non-standard logo paths, which browsers never probe.
  *
  * Order matters for both quality and cost: the previous implementation probed
  * four guessed static paths before even looking at the document, so a site with a
@@ -891,26 +983,38 @@ export async function lookupSiteFavicon(
   // One upstream resolution per key: ten usage-log rows of the same site must
   // not launch ten page fetches (see `inflight`).
   return dedupeInFlight(cacheKey, async () => {
-    // 1. What the page itself declares — the first thing a browser reads, and the
+    // 1. The panel logo. A new-api or one-api site names its real logo only in
+    //    /api/status, which its page's script reads to set the tab's icon; the
+    //    page itself names the panel's default /favicon.ico, the same on every
+    //    such site. A browser that runs the script ends up with the panel's
+    //    logo, so ask the panel before any static candidate. A site that does
+    //    not answer as a panel falls through untouched.
+    const panel = await fetchPanelIdentity(origin, policy);
+    if (panel.panel) {
+      const panelLogo = await resolvePanelLogo(panel.logo, panel.servedFrom, origin, policy);
+      if (panelLogo) return acceptFavicon(cacheKey, panelLogo);
+    }
+
+    // 2. What the page itself declares — the first thing a browser reads, and the
     //    only source that can point at a CDN URL, an SVG or an inline icon.
     const declared = await resolveDeclaredPageIcon(origin, policy);
     if (declared.chosen) return acceptFavicon(cacheKey, declared.chosen);
 
-    // 2. An inline `data:` icon too large to serve eagerly, but declared by the
+    // 3. An inline `data:` icon too large to serve eagerly, but declared by the
     //    page — the browser shows it in the tab, so using /favicon.ico or a
     //    guess-path logo instead would disagree with the browser. Accepting it
     //    here, before probing undeclared paths, preserves the browser's icon
     //    preference (page declaration beats all guesswork).
     if (declared.oversizedInline) return acceptFavicon(cacheKey, declared.oversizedInline);
 
-    // 3. The one conventional path a browser falls back to when the page declares
+    // 4. The one conventional path a browser falls back to when the page declares
     //    nothing. It is intentionally requested after (not before) the document:
     //    a declared SVG logo beats a 16px legacy .ico, and guessing static paths
     //    first was what made this lookup slow and lossy.
     const conventional = await fetchImage(`${origin}${FAVICON_CONVENTIONAL_PATH}`, origin, policy);
     if (conventional) return acceptFavicon(cacheKey, conventional);
 
-    // 4. Compatibility sweep for deployments that never declare an icon and do not
+    // 5. Compatibility sweep for deployments that never declare an icon and do not
     //    ship the conventional one (self-hosted NewAPI instances typically serve a
     //    logo file at the root instead).
     for (const candidate of FAVICON_COMPAT_CANDIDATES) {
