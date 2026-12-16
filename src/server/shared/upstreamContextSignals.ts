@@ -5,11 +5,14 @@
  * context window the provider reports. The expression family follows the
  * runtime error-learning approach proven for context window discovery:
  * vLLM (`max_model_len`), OpenAI/OpenRouter ("maximum context length is N"),
- * Gemini ("supports only up to N"), LM Studio, plus common CN relay wordings.
+ * Gemini ("supports only up to N"), LM Studio, Codex/backend plan caps
+ * ("the limit for your plan is N"), plus common CN relay wordings.
  *
  * Deliberately conservative: extraction only accepts plausible window sizes
  * (1024..10,000,000) and prefers provider-anchored numbers over loose ones.
- * Pure functions only — safe for hot paths and unit tests.
+ * Thousands separators (`200,000`) are normalized away before any pattern
+ * runs, so a quoted window parses the same however it is spelled. Pure
+ * functions only — safe for hot paths and unit tests.
  */
 
 const MIN_PLAUSIBLE_WINDOW = 1024;
@@ -17,6 +20,17 @@ const MAX_PLAUSIBLE_WINDOW = 10_000_000;
 
 /** HTTP statuses on which a context-overflow classification is plausible. */
 const OVERFLOW_STATUSES = new Set([400, 413, 422]);
+
+/**
+ * Thousands separators in upstream numbers: "200,000" is a window the same
+ * way "200000" is, but every pattern below spells digits as one run. A comma
+ * between digits whose next group is exactly three digits is a separator and
+ * nothing else: `1,048,576` collapses, while `value=140290)` and `tokens,
+ * however` are left alone.
+ */
+function normalizeThousandsSeparators(text: string): string {
+  return text.replace(/(?<=\d),(?=\d{3}(?!\d))/g, '');
+}
 
 const STRONG_OVERFLOW_SIGNALS: RegExp[] = [
   /context_length_exceeded/i,
@@ -27,6 +41,10 @@ const STRONG_OVERFLOW_SIGNALS: RegExp[] = [
   /prompt\s+(?:is\s+)?too\s+long/i,
   /input\s+(?:is\s+)?too\s+long/i,
   /too\s+many\s+tokens/i,
+  // Codex/backend plan caps: "This request is 275,670 tokens; the limit for
+  // your plan is 200,000." — the plan's window, not the model's.
+  /this\s+request\s+is\s+(?:at\s+least\s+)?\d+\s+tokens/i,
+  /limit\s+for\s+your\s+plan/i,
   /token\s+limit\s+(?:exceeded|reached)/i,
   /exceed(?:s|ed)?\s+(?:the\s+)?(?:model'?s\s+)?(?:maximum\s+)?(?:context|token)/i,
   /上下文[^。]{0,16}(?:超长|过长|超出|超过)/,
@@ -39,7 +57,7 @@ const STRONG_OVERFLOW_SIGNALS: RegExp[] = [
  */
 export function isContextOverflowError(status: number, errorText: string | null | undefined): boolean {
   if (!OVERFLOW_STATUSES.has(Math.trunc(Number(status) || 0))) return false;
-  const text = String(errorText || '');
+  const text = normalizeThousandsSeparators(String(errorText || ''));
   if (!text.trim()) return false;
   return STRONG_OVERFLOW_SIGNALS.some((pattern) => pattern.test(text));
 }
@@ -58,6 +76,8 @@ const WINDOW_EXTRACTION_PATTERNS: RegExp[] = [
   /maximum\s+context\s+length\s*(?:is\s*)?[:=(]?\s*(\d{4,})/i,
   // context length is 32768 / context window: 200000 / context size of N
   /context\s*(?:length|window|size)\s*(?:is|of|:)?\s*(\d{4,})/i,
+  // Codex/backend plan caps: "the limit for your plan is 200,000"
+  /limit\s+for\s+your\s+plan\s+is\s+(\d{4,})/i,
   // generic "limit/max ... 131072" (after the anchored forms above)
   /(?:max(?:imum)?|limit)\s*(?:context\s*)?(?:length|size|window)?\s*(?:is|of|:)?\s*(\d{4,})/i,
   // Gemini: "the model only supports up to 32768"
@@ -82,7 +102,7 @@ function isPlausibleWindow(value: number): boolean {
  * Returns null when no plausible number is present (caller must NOT guess).
  */
 export function parseContextWindowFromErrorText(errorText: string | null | undefined): number | null {
-  const text = String(errorText || '');
+  const text = normalizeThousandsSeparators(String(errorText || ''));
   if (!text.trim()) return null;
   for (const pattern of WINDOW_EXTRACTION_PATTERNS) {
     const match = pattern.exec(text);

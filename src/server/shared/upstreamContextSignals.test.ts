@@ -25,6 +25,19 @@ describe('upstreamContextSignals', () => {
       expect(isContextOverflowError(400, '请求上下文超长：当前 200000 tokens 超出模型最大限制 131072')).toBe(true);
     });
 
+    it('detects Codex/backend plan-cap rejections on 400', () => {
+      // Observed live: a sub2api relay's account pool rejected a 275,670-token
+      // request with the plan's own window quoted, thousands separators and all.
+      expect(isContextOverflowError(
+        400,
+        'Upstream returned HTTP 400: relay.example 账号池: This request is 275,670 tokens; the limit for your plan is 200,000.',
+      )).toBe(true);
+      expect(isContextOverflowError(
+        400,
+        'This request is 275670 tokens; the limit for your plan is 200000.',
+      )).toBe(true);
+    });
+
     it('ignores non-overflow 400s', () => {
       expect(isContextOverflowError(400, 'Invalid request: unknown parameter temperaturex')).toBe(false);
     });
@@ -50,6 +63,19 @@ describe('upstreamContextSignals', () => {
       ['250000 tokens > 200000 maximum', 200000],
       ['请求上下文超长：当前 200000 tokens 超出模型最大限制 131072', 131072],
       ['prompt contains 120000 characters, maximum context length is 32768 tokens', 32768],
+      // Plan-cap wording with thousands separators (the live DoDoPlus rejection).
+      ['This request is 275,670 tokens; the limit for your plan is 200,000.', 200000],
+      ['This request is 275670 tokens; the limit for your plan is 200000.', 200000],
+      // A recognized family must survive separators too: every extraction
+      // pattern spells digits as one run.
+      ['maximum context length is 200,000 tokens', 200000],
+      ['maximum context length is 1,048,576 tokens', 1048576],
+      // The model window wins when the error also quotes request parts and a
+      // total that happens to sit one over the window (observed live at CAIC).
+      [
+        "This model's maximum context length is 524288 tokens. However, you requested 383999 output tokens and your prompt contains at least 140290 input tokens, for a total of at least 524289 tokens.",
+        524288,
+      ],
       ['no numbers here at all', null],
       ['some random error 123', null],
     ];
@@ -74,6 +100,20 @@ describe('upstreamContextSignals', () => {
 
     it('reports overflow without a limit when unparseable', () => {
       expect(detectContextOverflow(400, 'prompt is too long')).toEqual({ overflow: true, limit: null });
+    });
+
+    it('learns a plan cap quoted with thousands separators', () => {
+      expect(detectContextOverflow(
+        400,
+        'Upstream returned HTTP 400: relay.example 账号池: This request is 275,670 tokens; the limit for your plan is 200,000.',
+      )).toEqual({ overflow: true, limit: 200000 });
+    });
+
+    it('keeps the model window when the error also quotes totals', () => {
+      expect(detectContextOverflow(
+        400,
+        "This model's maximum context length is 524288 tokens. However, you requested 383999 output tokens and your prompt contains at least 140290 input tokens, for a total of at least 524289 tokens.",
+      )).toEqual({ overflow: true, limit: 524288 });
     });
 
     it('reports not overflow for unrelated errors', () => {
