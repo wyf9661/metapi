@@ -163,7 +163,12 @@ function sumNumericFields(value: unknown): number {
   return Object.values(value).reduce<number>((sum, item) => sum + toPositiveInt(item), 0);
 }
 
-function detectPromptTokensIncludeCache(record: Record<string, unknown>): boolean | null {
+function detectPromptTokensIncludeCache(
+  record: Record<string, unknown>,
+  promptTokens: number,
+  cacheReadTokens: number,
+  cacheCreationTokens: number,
+): boolean | null {
   const hasAnthropicCacheFields = [
     'cache_read_input_tokens',
     'cacheReadInputTokens',
@@ -176,7 +181,14 @@ function detectPromptTokensIncludeCache(record: Record<string, unknown>): boolea
     'claude_cache_creation_1_h_tokens',
     'claudeCacheCreation1hTokens',
   ].some((key) => key in record);
-  if (hasAnthropicCacheFields) return false;
+  if (hasAnthropicCacheFields) {
+    // Coherence check (magpie's `whole` rule): a prompt that cannot contain
+    // the cache numbers reported beside it was counted EXCLUSIVE of them.
+    // Anthropic-native usage is exclusive (input_tokens < read+write on any
+    // cache-heavy conversation) → false; a relay reporting Anthropic-style
+    // cache fields on an inclusive prompt passes the check → true.
+    return promptTokens >= cacheReadTokens + cacheCreationTokens;
+  }
 
   const hasDetailCacheFields = [
     'prompt_tokens_details',
@@ -186,7 +198,14 @@ function detectPromptTokensIncludeCache(record: Record<string, unknown>): boolea
     'prompt_cache_hit_tokens',
     'promptCacheHitTokens',
   ].some((key) => key in record);
-  if (hasDetailCacheFields) return true;
+  if (hasDetailCacheFields) {
+    // Same rule for OpenAI-style bodies: prompt_tokens counts cached tokens,
+    // so an inclusive body always satisfies prompt >= read+write. A relay
+    // reporting an EXCLUSIVE prompt with OpenAI-style field names would
+    // otherwise have its non-cached prompt silently zeroed by the
+    // subtraction in the billing breakdown.
+    return promptTokens >= cacheReadTokens + cacheCreationTokens;
+  }
 
   return null;
 }
@@ -300,7 +319,6 @@ function parseUsageRecord(record: Record<string, unknown>): ParsedProxyUsage {
   ]);
   const cacheReadTokens = getCacheReadTokens(record);
   const cacheCreationTokens = getCacheCreationTokens(record);
-  const promptTokensIncludeCache = detectPromptTokensIncludeCache(record);
 
   if (promptTokens <= 0) {
     promptTokens = Math.max(
@@ -330,6 +348,15 @@ function parseUsageRecord(record: Record<string, unknown>): ParsedProxyUsage {
   if (completionTokens <= 0 && totalTokens > promptTokens) {
     completionTokens = totalTokens - promptTokens;
   }
+
+  // Detected after the fallbacks above so the coherence check sees the final
+  // prompt number.
+  const promptTokensIncludeCache = detectPromptTokensIncludeCache(
+    record,
+    promptTokens,
+    cacheReadTokens,
+    cacheCreationTokens,
+  );
 
   return {
     promptTokens,

@@ -245,17 +245,19 @@ function normalizePricingModels(rawModels: unknown[]): Map<string, PricingModel>
     // inflated to 1× (the fallback path already preserves 0 the same way).
     const modelRatio = normalizeRatio((raw as any).model_ratio, 1);
     const completionRatio = normalizeRatio((raw as any).completion_ratio, 1);
-    const cacheRatio = normalizeRatio(
-      (raw as any).cache_ratio ?? (raw as any).cacheRatio,
-      1,
-    );
-    const cacheCreationRatio = normalizeRatio(
-      (raw as any).cache_creation_ratio
-        ?? (raw as any).cacheCreationRatio
-        ?? (raw as any).create_cache_ratio
-        ?? (raw as any).createCacheRatio,
-      1,
-    );
+    // Absence stays absent: most relay pricing tables quote no cache
+    // dimension at all, and a stored 1 would hide that from the models.dev
+    // fallback (a cache read priced at the full input rate is the single
+    // biggest source of overstated cost on cache-heavy agent traffic).
+    const rawCacheRatio = (raw as any).cache_ratio ?? (raw as any).cacheRatio;
+    const cacheRatio = rawCacheRatio != null ? normalizeRatio(rawCacheRatio, 1) : undefined;
+    const rawCacheCreationRatio = (raw as any).cache_creation_ratio
+      ?? (raw as any).cacheCreationRatio
+      ?? (raw as any).create_cache_ratio
+      ?? (raw as any).createCacheRatio;
+    const cacheCreationRatio = rawCacheCreationRatio != null
+      ? normalizeRatio(rawCacheCreationRatio, 1)
+      : undefined;
     const enableGroupsRaw = (raw as any).enable_groups;
     const enableGroups = Array.isArray(enableGroupsRaw)
       ? enableGroupsRaw.map((item: unknown) => String(item || '').trim()).filter(Boolean)
@@ -741,8 +743,31 @@ function normalizeUsageBreakdownInput(usage: {
   };
 }
 
+/**
+ * Fill a missing cache dimension of a site-quoted model from the models.dev
+ * catalog. `cacheRead / input` is a scale-invariant ratio, so it prices the
+ * cache against the SITE's own input price instead of the catalog's absolute
+ * price. Without this, a relay table without `cache_ratio` (most of them)
+ * bills every cache read at the full input rate — the dominant overstatement
+ * on cache-heavy agent conversations, where 99%+ of the prompt is cache.
+ */
+function withModelsDevCacheRatios(model: PricingModel): PricingModel {
+  if (model.cacheRatio != null && model.cacheCreationRatio != null) return model;
+  const cost = lookupModelsDevPrice(model.modelName);
+  if (!cost || !(cost.input > 0)) return model;
+  const patch: PricingModel = { ...model };
+  if (patch.cacheRatio == null && cost.cacheRead != null && cost.cacheRead > 0) {
+    patch.cacheRatio = cost.cacheRead / cost.input;
+  }
+  if (patch.cacheCreationRatio == null && cost.cacheWrite != null && cost.cacheWrite > 0) {
+    patch.cacheCreationRatio = cost.cacheWrite / cost.input;
+  }
+  if (patch.cacheRatio == null && patch.cacheCreationRatio == null) return model;
+  return patch;
+}
+
 export function calculateModelUsageBreakdown(
-  model: PricingModel,
+  rawModel: PricingModel,
   usage: {
     promptTokens: number;
     completionTokens: number;
@@ -754,6 +779,7 @@ export function calculateModelUsageBreakdown(
   groupRatio: Record<string, number>,
   tokenGroup?: string | null,
 ): ProxyBillingDetails | null {
+  const model = withModelsDevCacheRatios(rawModel);
   if (model.quotaType === 1) {
     return null;
   }
@@ -1001,12 +1027,13 @@ function buildModelPricingCatalogFromData(pricingData: PricingData): ModelPricin
           }
         }
 
+        const priced = withModelsDevCacheRatios(model);
         acc[group] = {
           quotaType: 0,
           inputPerMillion: roundCost(model.modelRatio * 2 * multiplier),
           outputPerMillion: roundCost(model.modelRatio * model.completionRatio * 2 * multiplier),
-          cacheReadPerMillion: roundCost(model.modelRatio * (model.cacheRatio ?? 1) * 2 * multiplier),
-          cacheCreationPerMillion: roundCost(model.modelRatio * (model.cacheCreationRatio ?? 1) * 2 * multiplier),
+          cacheReadPerMillion: roundCost(model.modelRatio * (priced.cacheRatio ?? 1) * 2 * multiplier),
+          cacheCreationPerMillion: roundCost(model.modelRatio * (priced.cacheCreationRatio ?? 1) * 2 * multiplier),
         };
         return acc;
       }, {});

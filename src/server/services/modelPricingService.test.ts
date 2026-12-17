@@ -472,3 +472,71 @@ describe('modelPricingService', () => {
     });
   });
 });
+
+describe('models.dev cache ratio fallback for site-quoted models', () => {
+  // The AgentRouter shape: a relay table quoting model/completion ratios
+  // but no cache dimension at all.
+  const siteModel: PricingModel = {
+    modelName: 'deepseek-v4.1-flash',
+    quotaType: 0,
+    modelRatio: 4,
+    completionRatio: 4,
+    modelPrice: null,
+    enableGroups: ['default'],
+  };
+  const cacheHeavyUsage = {
+    promptTokens: 199_627,
+    completionTokens: 242,
+    totalTokens: 199_869,
+    cacheReadTokens: 199_296,
+    promptTokensIncludeCache: true,
+  };
+
+  it('prices cache reads at the catalog ratio instead of the full input price', () => {
+    __setModelsDevPricesForTests(new Map([
+      ['deepseek-v4.1-flash', { input: 0.135, output: 0.54, cacheRead: 0.007 }],
+    ]));
+    const details = calculateModelUsageBreakdown(siteModel, cacheHeavyUsage, { default: 1 });
+    expect(details).not.toBeNull();
+    if (!details) return;
+    // 0.007 / 0.135 ≈ 0.0519 — scale-invariant, applied to the site's price.
+    expect(details.pricing.cacheRatio).toBeCloseTo(0.007 / 0.135, 10);
+    // 4 × 0.0519 × 2 ≈ 0.4148 per 1M — not the old full-price 8.
+    expect(details.breakdown.cacheReadPerMillion).toBeCloseTo(4 * (0.007 / 0.135) * 2, 4);
+    expect(details.breakdown.cacheReadCost).toBeCloseTo(
+      (199_296 / 1_000_000) * 4 * (0.007 / 0.135) * 2, 4,
+    );
+  });
+
+  it('lets a cache_ratio quoted by the site win over the catalog', () => {
+    __setModelsDevPricesForTests(new Map([
+      ['deepseek-v4.1-flash', { input: 0.135, output: 0.54, cacheRead: 0.007 }],
+    ]));
+    const details = calculateModelUsageBreakdown(
+      { ...siteModel, cacheRatio: 0.5 },
+      cacheHeavyUsage,
+      { default: 1 },
+    );
+    expect(details?.pricing.cacheRatio).toBe(0.5);
+    expect(details?.breakdown.cacheReadPerMillion).toBe(4);
+  });
+
+  it('falls back to 1 when neither the site nor the catalog quotes a cache price', () => {
+    __setModelsDevPricesForTests(new Map());
+    const details = calculateModelUsageBreakdown(siteModel, cacheHeavyUsage, { default: 1 });
+    expect(details?.pricing.cacheRatio).toBe(1);
+    expect(details?.breakdown.cacheReadPerMillion).toBe(8);
+  });
+
+  it('also derives the cache-creation ratio from the catalog', () => {
+    __setModelsDevPricesForTests(new Map([
+      ['claude-x', { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 }],
+    ]));
+    const details = calculateModelUsageBreakdown(
+      { ...siteModel, modelName: 'claude-x', modelRatio: 1.5, completionRatio: 5 },
+      { ...cacheHeavyUsage, cacheReadTokens: 0, cacheCreationTokens: 1000 },
+      { default: 1 },
+    );
+    expect(details?.pricing.cacheCreationRatio).toBeCloseTo(1.25, 10);
+  });
+});

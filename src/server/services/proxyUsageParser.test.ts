@@ -204,3 +204,41 @@ describe('proxyUsageParser', () => {
     expect(second.rest).toBe('');
   });
 });
+
+describe('promptTokensIncludeCache coherence', () => {
+  it('stays cache-inclusive for an OpenAI-style body whose prompt contains the cache', () => {
+    const usage = parseProxyUsage({
+      usage: {
+        prompt_tokens: 199_627,
+        completion_tokens: 242,
+        prompt_tokens_details: { cached_tokens: 199_296 },
+      },
+    });
+    expect(usage.promptTokensIncludeCache).toBe(true);
+  });
+
+  it('catches an EXCLUSIVE prompt reported with OpenAI-style field names', () => {
+    // Hybrid relay: prompt_tokens counts only the new input while
+    // cached_tokens sits beside it — the billing subtraction would
+    // otherwise silently zero the 331 new tokens.
+    const usage = parseProxyUsage({
+      usage: {
+        prompt_tokens: 331,
+        completion_tokens: 242,
+        prompt_tokens_details: { cached_tokens: 199_296 },
+      },
+    });
+    expect(usage.promptTokensIncludeCache).toBe(false);
+  });
+
+  it('catches Anthropic-style cache fields on a cache-inclusive prompt', () => {
+    const usage = parseProxyUsage({
+      usage: {
+        prompt_tokens: 199_627,
+        completion_tokens: 242,
+        cache_read_input_tokens: 199_296,
+      },
+    });
+    expect(usage.promptTokensIncludeCache).toBe(true);
+  });
+});
