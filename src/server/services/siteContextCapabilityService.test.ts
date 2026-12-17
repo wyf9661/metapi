@@ -236,7 +236,7 @@ describe('manual pin and delete', () => {
 });
 
 describe('per-conversation turn cap', () => {
-  it('learns the cap from an upstream turn rejection and reports the tightest alias', async () => {
+  it('learns the conservative budget from an upstream turn rejection and reports the tightest alias', async () => {
     await ensureSiteContextCapabilityLoaded();
     await observeConversationTurnCapFailure({
       siteId: 11,
@@ -244,29 +244,56 @@ describe('per-conversation turn cap', () => {
       status: 400,
       errorText: '当前会话模型已回复 105 轮，达到上限。This conversation has reached 105 model turns.',
     });
+    // A bare rejected count is halved: floor(105/2) = 52.
     expect(lookupSiteConversationTurnLimit(11, ['model-t1'])).toEqual({
-      cap: 105,
+      cap: 52,
       matchedName: 'model-t1',
       source: 'error',
     });
 
-    // A second sighting that quotes a TIGHTER cap wins.
+    // A second sighting that quotes a TIGHTER explicit ceiling wins:
+    // 40 - margin 5 = 35.
     await observeConversationTurnCapFailure({
       siteId: 11,
       modelName: 'model-t1',
       status: 400,
       errorText: 'Maximum of 40 turns per conversation exceeded.',
     });
-    expect(lookupSiteConversationTurnLimit(11, ['model-t1'])?.cap).toBe(40);
+    expect(lookupSiteConversationTurnLimit(11, ['model-t1'])?.cap).toBe(35);
 
-    // A looser sighting never relaxes an already-tight cap.
+    // A looser sighting never relaxes an already-tight budget.
     await observeConversationTurnCapFailure({
       siteId: 11,
       modelName: 'model-t1',
       status: 400,
       errorText: 'This conversation has reached 200 model turns.',
     });
-    expect(lookupSiteConversationTurnLimit(11, ['model-t1'])?.cap).toBe(40);
+    expect(lookupSiteConversationTurnLimit(11, ['model-t1'])?.cap).toBe(35);
+  });
+
+  it('clamps a bare rejected count by the model actions actually sent', async () => {
+    await ensureSiteContextCapabilityLoaded();
+    await observeConversationTurnCapFailure({
+      siteId: 14,
+      modelName: 'model-t4',
+      status: 400,
+      errorText: 'This conversation has reached 105 model turns.',
+      sentModelTurns: 80,
+    });
+    // min(105, 80) / 2 = 40.
+    expect(lookupSiteConversationTurnLimit(14, ['model-t4'])?.cap).toBe(40);
+  });
+
+  it('learns from the structured code at a non-400/422 status', async () => {
+    await ensureSiteContextCapabilityLoaded();
+    await observeConversationTurnCapFailure({
+      siteId: 15,
+      modelName: 'model-t5',
+      status: 500,
+      errorText: '{"error":{"code":"session_turn_limit_exceeded","max_model_turns":"80"}}',
+    });
+    // Explicit ceiling 80 - margin 5 = 75.
+    expect(lookupSiteConversationTurnLimit(15, ['model-t5'])?.cap).toBe(75);
   });
 
   it('learns nothing from a failure that quotes no turn cap', async () => {
@@ -291,6 +318,7 @@ describe('per-conversation turn cap', () => {
     });
 
     expect(lookupSiteContextLimitForNames(13, ['model-t3'])?.limit).toBe(128_000);
-    expect(lookupSiteConversationTurnLimit(13, ['model-t3'])?.cap).toBe(64);
+    // floor(64/2) = 32.
+    expect(lookupSiteConversationTurnLimit(13, ['model-t3'])?.cap).toBe(32);
   });
 });

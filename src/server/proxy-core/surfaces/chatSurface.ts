@@ -1430,6 +1430,7 @@ export async function handleChatSurfaceRequest(
           isStream,
           latencyMs: Date.now() - startTime,
           retryCount,
+          sentModelTurns: conversationTurns,
           // Reset hint survives the endpoint layer only through the error object.
           upstreamHeaders: null,
           rateLimitWaitMs: minuteRateLimitWaitedMs,

@@ -1612,3 +1612,137 @@ describe('wireStreamCancelOnClientDisconnect', () => {
     expect(cancelFn).not.toHaveBeenCalled();
   });
 });
+
+describe('conversation turn-cap terminal handling', () => {
+  const XINGCHI_TURN_ERROR = '当前会话模型已回复 105 轮，达到上限。This conversation has reached 105 model turns.';
+
+  const turnSelected = {
+    channel: { id: 11, routeId: 22 },
+    account: { id: 33, username: 'oauth-user' },
+    site: { id: 7, name: 'Xingchi' },
+    actualModel: 'gpt-6.1-sol',
+  };
+
+  beforeEach(() => {
+    composeProxyLogMessageMock.mockReturnValue('normalized error');
+    formatUtcSqlDateTimeMock.mockReturnValue('2026-12-17 12:00:00');
+    insertProxyLogMock.mockResolvedValue(undefined);
+    shouldRetryProxyRequestMock.mockReturnValue(true);
+    isTokenExpiredErrorMock.mockReturnValue(false);
+    recordFailureMock.mockReset();
+  });
+
+  async function makeToolkit() {
+    const { createSurfaceFailureToolkit } = await import('./sharedSurface.js');
+    return createSurfaceFailureToolkit({
+      warningScope: 'responses',
+      downstreamPath: '/v1/responses',
+      maxRetries: 2,
+      clientContext: null,
+      downstreamApiKeyId: 44,
+    });
+  }
+
+  it('answers 409 context_length_exceeded for a turn-cap rejection instead of failing over', async () => {
+    const toolkit = await makeToolkit();
+    const result = await toolkit.handleUpstreamFailure({
+      selected: turnSelected,
+      requestedModel: 'gpt-6.1-sol',
+      modelName: 'gpt-6.1-sol',
+      status: 400,
+      errText: XINGCHI_TURN_ERROR,
+      rawErrText: XINGCHI_TURN_ERROR,
+      latencyMs: 800,
+      retryCount: 0,
+      sentModelTurns: 105,
+    });
+
+    expect(result.action).toBe('respond');
+    if (result.action !== 'respond') return;
+    expect(result.status).toBe(409);
+    expect(result.payload.error.code).toBe('context_length_exceeded');
+    expect(result.payload.error.type).toBe('invalid_request_error');
+    expect(result.payload.error.message).toContain('请压缩上下文后重试');
+    expect(result.payload.error.message).toContain('Xingchi');
+    // A turn cap is a conversation-shape verdict, not channel health: no
+    // failure cooldown mark, but the failed log row is still kept.
+    expect(recordFailureMock).not.toHaveBeenCalled();
+    expect(insertProxyLogMock).toHaveBeenCalledWith(expect.objectContaining({
+      channelId: 11,
+      status: 'failed',
+      httpStatus: 400,
+    }));
+    expect(reportProxyAllFailedMock).not.toHaveBeenCalled();
+  });
+
+  it('answers 409 at 422 too — no channel_model cooldown for a healthy site', async () => {
+    const toolkit = await makeToolkit();
+    const result = await toolkit.handleUpstreamFailure({
+      selected: turnSelected,
+      requestedModel: 'gpt-6.1-sol',
+      modelName: 'gpt-6.1-sol',
+      status: 422,
+      errText: 'Maximum of 40 turns per conversation exceeded.',
+      rawErrText: 'Maximum of 40 turns per conversation exceeded.',
+      latencyMs: 700,
+      retryCount: 0,
+    });
+
+    expect(result.action).toBe('respond');
+    if (result.action !== 'respond') return;
+    expect(result.status).toBe(409);
+    expect(result.payload.error.code).toBe('context_length_exceeded');
+    expect(recordFailureMock).not.toHaveBeenCalled();
+  });
+
+  it('keeps the normal failover path for a non-turn 400 (control)', async () => {
+    const toolkit = await makeToolkit();
+    const result = await toolkit.handleUpstreamFailure({
+      selected: turnSelected,
+      requestedModel: 'gpt-6.1-sol',
+      modelName: 'gpt-6.1-sol',
+      status: 400,
+      errText: 'Invalid request',
+      rawErrText: 'Invalid request',
+      latencyMs: 300,
+      retryCount: 0,
+    });
+
+    expect(result.action).toBe('retry');
+  });
+
+  it('handleDetectedFailure: a turn verdict before output starts is terminal 409', async () => {
+    const toolkit = await makeToolkit();
+    const result = await toolkit.handleDetectedFailure({
+      selected: turnSelected,
+      requestedModel: 'gpt-6.1-sol',
+      modelName: 'gpt-6.1-sol',
+      failure: { status: 400, reason: XINGCHI_TURN_ERROR },
+      latencyMs: 900,
+      retryCount: 0,
+      sentModelTurns: 105,
+    });
+
+    expect(result.action).toBe('respond');
+    if (result.action !== 'respond') return;
+    expect(result.status).toBe(409);
+    expect(result.payload.error.code).toBe('context_length_exceeded');
+    expect(recordFailureMock).not.toHaveBeenCalled();
+  });
+
+  it('handleDetectedFailure: output already started keeps the normal path', async () => {
+    const toolkit = await makeToolkit();
+    const result = await toolkit.handleDetectedFailure({
+      selected: turnSelected,
+      requestedModel: 'gpt-6.1-sol',
+      modelName: 'gpt-6.1-sol',
+      failure: { status: 400, reason: XINGCHI_TURN_ERROR },
+      latencyMs: 900,
+      retryCount: 0,
+      outputStarted: true,
+      sentModelTurns: 105,
+    });
+
+    expect(result.action).toBe('retry');
+  });
+});

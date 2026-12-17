@@ -23,7 +23,7 @@ import { and, eq } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
 import { canonicalizeModelName } from '../shared/modelCanonicalization.js';
 import { detectContextOverflow } from '../shared/upstreamContextSignals.js';
-import { detectConversationTurnCap } from '../shared/conversationTurnSignals.js';
+import { detectConversationTurnRejection, proposeConversationTurnBudget } from '../shared/conversationTurnSignals.js';
 
 export type SiteModelContextSource = 'error' | 'usage' | 'manual';
 
@@ -333,28 +333,39 @@ export async function observeContextOverflowFailure(input: {
 }
 
 /**
- * Runtime learning from an upstream turn-cap rejection. Returns the parsed cap
- * when the failure quoted one, else null.
+ * Runtime learning from an upstream turn-cap rejection. Returns the budget
+ * stored for the site×model when the failure taught one, else null.
  *
- * The cap is only ever LOWERED: a relay that once refused at 105 turns may be
- * raised by the operator later, but an automatic observation must never relax a
- * tighter value another sighting already pinned.
+ * The stored value is the CONSERVATIVE PACKING BUDGET, not the raw quoted
+ * number (the xingchi plugin's proven semantics, see
+ * `proposeConversationTurnBudget`): an explicit ceiling is backed off by the
+ * margin, and a bare rejected count is halved because the relay's counter and
+ * ours may not measure the same thing. `sentModelTurns` (the model actions
+ * this gateway actually sent) clamps the rejected count.
+ *
+ * The budget is only ever LOWERED: a relay that once refused at 105 turns may
+ * be raised by the operator later, but an automatic observation must never
+ * relax a tighter value another sighting already pinned.
  */
 export async function observeConversationTurnCapFailure(input: {
   siteId: number | null | undefined;
   modelName: string | null | undefined;
   status: number;
   errorText: string | null | undefined;
+  /** Model actions the rejected request carried (clamps a bare count). */
+  sentModelTurns?: number | null;
 }): Promise<number | null> {
-  const cap = detectConversationTurnCap(input.status, input.errorText);
-  if (cap == null) return null;
+  const rejection = detectConversationTurnRejection(input.status, input.errorText);
+  if (!rejection) return null;
+  const proposed = proposeConversationTurnBudget(rejection, input.sentModelTurns);
+  if (proposed == null) return null;
   const siteId = Math.trunc(Number(input.siteId) || 0);
   const modelKey = normalizeContextModelKey(input.modelName);
-  if (siteId <= 0 || !modelKey) return null;
+  if (siteId <= 0 || !modelKey) return proposed;
   await upsertEntry(siteId, modelKey, (existing) => {
     const nextCap = existing?.conversationTurnLimit != null
-      ? Math.min(existing.conversationTurnLimit, cap)
-      : cap;
+      ? Math.min(existing.conversationTurnLimit, proposed)
+      : proposed;
     if (existing && nextCap === existing.conversationTurnLimit) return null;
     return {
       modelNameRaw: String(input.modelName || '') || null,
@@ -364,7 +375,7 @@ export async function observeConversationTurnCapFailure(input: {
       source: existing?.source ?? 'error',
     };
   });
-  return cap;
+  return proposed;
 }
 
 /** Lower-bound evidence from a successful request (never creates a limit). */

@@ -1,7 +1,10 @@
 import { TextDecoder } from 'node:util';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { config, resolveProxyStreamIdleTimeoutMs } from '../../config.js';
-import { countAssistantTurns, resolveRequestContextRequirement } from '../../shared/requestContextEstimate.js';
+import { resolveRequestContextRequirement } from '../../shared/requestContextEstimate.js';
+import { countResponsesModelTurns, planResponsesTurnCapGate, planResponsesTurnRepack } from '../responsesHistoryPack.js';
+import { detectConversationTurnRejection, proposeConversationTurnBudget } from '../../shared/conversationTurnSignals.js';
+import { lookupSiteConversationTurnLimit } from '../../services/siteContextCapabilityService.js';
 import { reportProxyAllFailed } from '../../services/alertService.js';
 import { hasProxyUsagePayload, mergeProxyUsage, parseProxyUsage } from '../../services/proxyUsageParser.js';
 import { openAiResponsesTransformer } from '../../transformers/openai/responses/index.js';
@@ -82,6 +85,7 @@ import {
   buildMinuteRateLimitKey,
   buildSurfaceChannelBusyMessage,
   buildSurfaceStickySessionKey,
+  buildConversationTurnLimitErrorPayload,
   clearSurfaceChannelAffinity,
   clearSurfaceStickyChannel,
   createSurfaceFailureToolkit,
@@ -178,10 +182,15 @@ export async function handleOpenAiResponsesSurfaceRequest(
       defaultOutputTokens: config.contextRoutingDefaultOutputTokens,
       marginPct: config.contextRoutingMarginPct,
     });
-  // Conversation length this request already carries: a site whose
-  // learned turn cap is reached answers with a terminal 4xx, so routing
-  // skips it up front (same capability store as the context window).
-  const conversationTurns = countAssistantTurns(request.body);
+  // Conversation length this request already carries, counted in the unit a
+  // turn-limited relay rejects on (model actions: assistant messages,
+  // reasoning items, tool calls, item references — not tool outputs). A site
+  // whose learned per-conversation cap is reached answers with a terminal 4xx,
+  // so routing skips it up front; the send-time packer below counts the same
+  // unit, keeping skip and pack thresholds coherent.
+  const conversationTurns = countResponsesModelTurns(
+    (request.body as { input?: unknown } | null | undefined)?.input,
+  );
     let maxRetries = getProxyMaxChannelRetries();
   let failoverBudgetMs = 0;
   try {
@@ -241,6 +250,9 @@ export async function handleOpenAiResponsesSurfaceRequest(
       });
     };
     const excludeChannelIds: number[] = [];
+    // One-shot turn-cap repack: 'applied' arms exactly one in-place redispatch
+    // of the packed body; 'done' disarms it (the plugin's turnRetried flag).
+    let turnRepackState: 'fresh' | 'applied' | 'done' = 'fresh';
     const appendExcludedSiteChannels = async (siteId?: number | null) => {
       const normalizedSiteId = typeof siteId === 'number' && Number.isFinite(siteId) ? Math.trunc(siteId) : 0;
       if (normalizedSiteId <= 0) return;
@@ -564,6 +576,29 @@ export async function handleOpenAiResponsesSurfaceRequest(
           throw error;
         }
       }
+      // Conversation turn-cap packing (learned per site×model): a turn-limited
+      // relay rejects a conversation that grew past its cap, so pack completed
+      // old history into a quoted archive BEFORE the request goes out. If
+      // packing cannot bring the body under the budget, answer
+      // context_length_exceeded right here — zero upstream calls wasted — and
+      // let the downstream agent compact its own context and retry (the
+      // xingchi plugin's compact policy, ported).
+      if (!isCompactRequest && Array.isArray(normalizedResponsesBody.input)) {
+        const capHit = lookupSiteConversationTurnLimit(selected.site.id, [
+          selected.channel.sourceModel,
+          requestedModel,
+          modelName,
+        ]);
+        const turnGate = planResponsesTurnCapGate(normalizedResponsesBody.input, capHit?.cap ?? null);
+        if (turnGate.action === 'block') {
+          const blocked = buildConversationTurnLimitErrorPayload(selected.site.name, turnGate.detail);
+          await finalizeDebugFailure(409, blocked, null);
+          return reply.code(409).send(blocked);
+        }
+        if (turnGate.packed) {
+          normalizedResponsesBody = { ...normalizedResponsesBody, input: turnGate.input };
+        }
+      }
       const openAiBody = openAiResponsesTransformer.inbound.toOpenAiBody(
         normalizedResponsesBody,
         modelName,
@@ -861,6 +896,14 @@ export async function handleOpenAiResponsesSurfaceRequest(
           shouldAbortRemainingEndpoints: (ctx) => shouldAbortSameSiteEndpointFallback(
             ctx.response.status,
             ctx.rawErrText || ctx.errText,
+          ) || (
+            // A turn-cap verdict is about the conversation, not the protocol
+            // representation: every endpoint of this site rejects the same
+            // over-long body, so a cross-protocol cascade only burns requests.
+            detectConversationTurnRejection(
+              ctx.response.status,
+              ctx.rawErrText || ctx.errText,
+            ) !== null
           ),
           // An effort rejection is a request-shape verdict, not a channel-health
           // signal: the relay answered instantly and told us which ladder it
@@ -868,11 +911,24 @@ export async function handleOpenAiResponsesSurfaceRequest(
           // redispatch the SAME endpoint on this channel immediately instead of
           // cascading elsewhere with a value other relays may also refuse
           // (same contract as the chat surface — see effortRecovery.ts).
-          shouldRetryInPlace: (ctx) => isEffortRejectionRetryable(
-            ctx.response.status,
-            ctx.rawErrText || ctx.errText,
-            readReasoningEffortFromBody(ctx.request?.body),
-          ) || isThinkingPassbackRetryable(ctx.response.status, ctx.rawErrText || ctx.errText),
+          retryInPlaceOnAnyStatus: true,
+          shouldRetryInPlace: (ctx) => {
+            if (isEffortRejectionRetryable(
+              ctx.response.status,
+              ctx.rawErrText || ctx.errText,
+              readReasoningEffortFromBody(ctx.request?.body),
+            ) || isThinkingPassbackRetryable(ctx.response.status, ctx.rawErrText || ctx.errText)) {
+              return true;
+            }
+            // Turn-cap repack: onAttemptFailure arms exactly one in-place
+            // redispatch of the packed body; consume the arm here so a second
+            // rejection ends in the terminal 409 instead of looping.
+            if (turnRepackState === 'applied') {
+              turnRepackState = 'done';
+              return true;
+            }
+            return false;
+          },
           onAttemptFailure: async (ctx) => {
             // A 400 that names the effort means the value we forwarded is not in
             // this upstream's accepted ladder (low/medium/high relays reject
@@ -899,6 +955,31 @@ export async function handleOpenAiResponsesSurfaceRequest(
               bodies: [normalizedResponsesBody, openAiBody],
               rejectedBody: ctx.request.body,
             });
+            // Turn-cap rejection: the relay named the conversation's length.
+            // Derive the budget from the rejection itself (the capability cache
+            // may not hold it yet — learning is best-effort) and repack the
+            // shared responses body once. The chat-format sibling (openAiBody)
+            // is not repacked: turn-limited relays are responses-native, and a
+            // converted attempt that rejects again ends in the terminal 409.
+            if (turnRepackState === 'fresh') {
+              const turnRejection = detectConversationTurnRejection(
+                ctx.response.status,
+                ctx.rawErrText || ctx.errText,
+              );
+              if (turnRejection && Array.isArray(normalizedResponsesBody.input)) {
+                const budget = proposeConversationTurnBudget(
+                  turnRejection,
+                  countResponsesModelTurns(normalizedResponsesBody.input),
+                );
+                if (budget != null) {
+                  const repack = planResponsesTurnRepack(normalizedResponsesBody.input, budget);
+                  turnRepackState = repack.repacked ? 'applied' : 'done';
+                  if (repack.repacked) {
+                    normalizedResponsesBody.input = repack.input;
+                  }
+                }
+              }
+            }
             const thinkingPassback = isThinkingPassbackRetryable(
               ctx.response.status,
               ctx.rawErrText || ctx.errText,
@@ -1148,6 +1229,10 @@ requestStartedAtMs: startTime,
                 totalTokens: parsedUsage.totalTokens,
                 upstreamPath: successfulUpstreamPath,
                 upstreamHeaders: upstream.headers,
+                outputStarted: streamStarted,
+                sentModelTurns: countResponsesModelTurns(
+                  Array.isArray(normalizedResponsesBody.input) ? normalizedResponsesBody.input : [],
+                ),
               });
               return continueAttemptOrTerminate({
                 selected, failureOutcome, status: 502, reason,
@@ -1284,6 +1369,10 @@ requestStartedAtMs: startTime,
                 upstreamPath: successfulUpstreamPath,
                 upstreamHeaders: upstream.headers,
 	              rateLimitWaitMs: minuteRateLimitWaitedMs,
+                outputStarted: streamStarted,
+                sentModelTurns: countResponsesModelTurns(
+                  Array.isArray(normalizedResponsesBody.input) ? normalizedResponsesBody.input : [],
+                ),
 });
 	              if (await continueAttemptOrTerminate({
 	                selected,
@@ -1495,6 +1584,9 @@ finalizeTerminalRetry: () => finalizeRetryAsUpstreamFailure(failure.status, fail
             upstreamPath: successfulUpstreamPath,
             upstreamHeaders: upstream.headers,
 	          rateLimitWaitMs: minuteRateLimitWaitedMs,
+            sentModelTurns: countResponsesModelTurns(
+              Array.isArray(normalizedResponsesBody.input) ? normalizedResponsesBody.input : [],
+            ),
 });
 	          if (await continueAttemptOrTerminate({
 	            selected,
@@ -1606,6 +1698,9 @@ requestStartedAtMs: startTime,
           isStream,
           latencyMs: Date.now() - startTime,
           retryCount,
+          sentModelTurns: countResponsesModelTurns(
+            Array.isArray(normalizedResponsesBody.input) ? normalizedResponsesBody.input : [],
+          ),
           // 重置提示只能靠错误对象带过来：响应头在这一层已经没了。
           rateLimitWaitMs: minuteRateLimitWaitedMs,
         });

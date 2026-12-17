@@ -645,3 +645,53 @@ describe('executeEndpointFlow request body compression', () => {
     expect(Buffer.isBuffer(secondInit.body)).toBe(true);
   });
 });
+
+describe('executeEndpointFlow in-place retry on non-400 statuses', () => {
+  let executeEndpointFlow: (input: any) => Promise<any>;
+
+  beforeEach(async () => {
+    if (!executeEndpointFlow) {
+      ({ executeEndpointFlow } = await import('./endpointFlow.js'));
+    }
+    fetchMock.mockReset();
+  });
+
+  const TURN_ERROR = '当前会话模型已回复 105 轮，达到上限。This conversation has reached 105 model turns.';
+
+  it('redispaches the same endpoint in place when a 500 turn-cap rejection allows it', async () => {
+    fetchMock.mockResolvedValueOnce(toUndiciResponse(new Response(
+      JSON.stringify({ error: { message: TURN_ERROR } }), { status: 500 },
+    )))
+      .mockResolvedValueOnce(toUndiciResponse(new Response('{"ok":true}')));
+    let builds = 0;
+    const result = await executeEndpointFlow({
+      siteUrl: 'https://example.com',
+      endpointCandidates: ['responses'],
+      retryInPlaceOnAnyStatus: true,
+      buildRequest: () => { builds += 1; return requestFor('/v1/responses'); },
+      shouldRetryInPlace: () => true,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(builds).toBe(2);
+  });
+
+  it('keeps the 400-only gate when the flag is absent', async () => {
+    fetchMock.mockResolvedValueOnce(toUndiciResponse(new Response(
+      JSON.stringify({ error: { message: TURN_ERROR } }), { status: 500 },
+    )));
+    let builds = 0;
+    const result = await executeEndpointFlow({
+      siteUrl: 'https://example.com',
+      endpointCandidates: ['responses'],
+      buildRequest: () => { builds += 1; return requestFor('/v1/responses'); },
+      shouldRetryInPlace: () => true,
+    });
+
+    expect(result.ok).toBe(false);
+    expect(result.status).toBe(500);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(builds).toBe(1);
+  });
+});

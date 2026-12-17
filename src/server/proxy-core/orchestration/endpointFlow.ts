@@ -100,6 +100,13 @@ export type ExecuteEndpointFlowInput = {
   /** Same-endpoint redispach after an effort rejection (body already downgraded by onAttemptFailure). */
   shouldRetryInPlace?: (ctx: EndpointAttemptContext & { errText: string }) => boolean;
   /**
+   * Let `shouldRetryInPlace` fire on statuses other than 400. The hook's own
+   * branches must then re-check status internally (effort/passback already do);
+   * used for the turn-cap repack retry, which a relay may report as 422 or 500
+   * while still carrying the session_turn_limit verdict.
+   */
+  retryInPlaceOnAnyStatus?: boolean;
+  /**
    * Clamp the FINAL outbound body (after paramOverride/requestOverrideRules)
    * to the site's learned effort ceiling. Overrides merge AFTER the surface's
    * build-time clamp, so without this hook a configured override could
@@ -344,7 +351,7 @@ export async function executeEndpointFlow(input: ExecuteEndpointFlowInput): Prom
     // ladder: once the body sits at the floor the hook leaves it, and the
     // retryRejection gate below only fires on a NEW ladder rejection.
     if (
-      response.status === 400
+      (response.status === 400 || input.retryInPlaceOnAnyStatus === true)
       && input.shouldRetryInPlace?.({
         ...baseContext,
         errText,

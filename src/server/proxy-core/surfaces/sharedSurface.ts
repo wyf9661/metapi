@@ -19,6 +19,7 @@ import {
   type ProxyFailureDisposition,
 } from '../../services/siteFailureClassification.js';
 import { mapUpstreamErrorForClient } from '../../shared/siteProtocolProfile.js';
+import { detectConversationTurnRejection } from '../../shared/conversationTurnSignals.js';
 import { composeProxyLogMessage, proxyLogFailureLocator } from '../../services/proxyLogMessage.js';
 import { resolveProxyLogBilling } from '../../services/proxyBilling.js';
 import type { DownstreamClientContext } from '../downstreamClientContext.js';
@@ -60,11 +61,35 @@ type SurfaceFailureResponse = {
   payload: {
     error: {
       message: string;
-      type: 'upstream_error';
+      type: string;
       code?: string;
     };
   };
 };
+
+/**
+ * The terminal client answer for a conversation that outgrew a relay's
+ * per-conversation turn cap and packing could not rescue it: the same
+ * context_length_exceeded verdict the xingchi plugin learned in production,
+ * so pi/codex-style clients compact their own context and retry. The wording
+ * avoids quota vocabulary (上限/余额/额度) so a magpie in front of metapi does
+ * not mistake the 409 for a failQuota member error, and 409 itself is outside
+ * magpie's retryable/context-overflow statuses — the group neither retries nor
+ * switches members; the client's own compaction is the recovery.
+ */
+export function buildConversationTurnLimitErrorPayload(
+  siteName: string | null | undefined,
+  detail: string,
+): { error: { message: string; type: string; code: string } } {
+  const label = String(siteName || '').trim() || '上游';
+  return {
+    error: {
+      type: 'invalid_request_error',
+      code: 'context_length_exceeded',
+      message: `context_length_exceeded: ${label} 当前会话的模型回复轮次已满，请压缩上下文后重试（${detail}）。`,
+    },
+  };
+}
 
 type SurfaceFailureOutcome =
   | { action: 'retry'; excludeSiteId?: number | null; inPlace?: boolean; minuteRateLimitRetry?: boolean }
@@ -899,6 +924,11 @@ export function createSurfaceFailureToolkit(input: {
        * log parser add extra retries for the same text.
        */
       rateLimitWaitMs?: number;
+      /**
+       * Model actions the rejected request carried — clamps a bare rejected
+       * count when learning the turn budget (see proposeConversationTurnBudget).
+       */
+      sentModelTurns?: number | null;
     }): Promise<SurfaceFailureOutcome> {
       const rawErrText = args.rawErrText || args.errText;
       const disposition = buildProxyFailureDisposition({
@@ -906,19 +936,28 @@ export function createSurfaceFailureToolkit(input: {
         errorText: rawErrText,
         modelName: args.modelName,
       });
+      // A turn-cap rejection is a conversation-shape verdict about site×model,
+      // not channel health: it must not burn a failure cooldown (a healthy site
+      // refused a too-long conversation) and it must not fail over to another
+      // channel with the same over-long body. The in-endpoint repack retry
+      // already ran upstream of here; a rejection that reaches this handler is
+      // terminal — answer context_length_exceeded so the client compacts.
+      const turnRejection = detectConversationTurnRejection(args.status, rawErrText);
       runBestEffort('observe context overflow', () => observeContextOverflowFailure({
         siteId: args.selected.site.id,
         modelName: args.modelName,
         status: args.status,
         errorText: rawErrText,
       }));
-      runBestEffort('observe conversation turn cap', () => observeConversationTurnCapFailure({
-        siteId: args.selected.site.id,
-        modelName: args.modelName,
-        status: args.status,
-        errorText: rawErrText,
-      }));
-      if (disposition.incrementFailure) {
+      if (!turnRejection) {
+        runBestEffort('observe conversation turn cap', () => observeConversationTurnCapFailure({
+          siteId: args.selected.site.id,
+          modelName: args.modelName,
+          status: args.status,
+          errorText: rawErrText,
+        }));
+      }
+      if (disposition.incrementFailure && !turnRejection) {
         const retryAfterMs = parseUpstreamRetryHint(args.upstreamHeaders).retryAfterMs;
         await tokenRouter.recordFailure(args.selected.channel.id, {
           status: args.status,
@@ -950,6 +989,24 @@ export function createSurfaceFailureToolkit(input: {
           detail: `HTTP ${args.status}`,
           proxyTokenId: args.selected.channel.tokenId ?? null,
         }));
+      }
+
+      if (turnRejection) {
+        runBestEffort('observe conversation turn cap', () => observeConversationTurnCapFailure({
+          siteId: args.selected.site.id,
+          modelName: args.modelName,
+          status: args.status,
+          errorText: rawErrText,
+          sentModelTurns: args.sentModelTurns,
+        }));
+        return {
+          action: 'respond',
+          status: 409,
+          payload: buildConversationTurnLimitErrorPayload(
+            args.selected.site.name,
+            '上游已拒绝本次会话的轮次，压缩后仍无法继续',
+          ),
+        };
       }
 
       const retry = maybeRetry(args.retryCount, args.status, args.errText, args.selected, disposition);
@@ -1000,25 +1057,41 @@ export function createSurfaceFailureToolkit(input: {
        * tell "waited, retried, still limited" from a plain slow rejection.
        */
       rateLimitWaitMs?: number;
+      /**
+       * True once reply bytes may already be on the wire: an in-band turn-cap
+       * verdict detected after output started cannot become a fresh HTTP error
+       * response, so it must not take the terminal-409 branch.
+       */
+      outputStarted?: boolean | null;
+      /** Model actions the failed request carried (clamps a bare count). */
+      sentModelTurns?: number | null;
     }): Promise<SurfaceFailureOutcome> {
       const disposition = buildProxyFailureDisposition({
         status: args.failure.status,
         errorText: args.failure.reason,
         modelName: args.modelName,
       });
+      // Same conversation-shape verdict as handleUpstreamFailure — see the
+      // comment there. outputStarted keeps an in-band detection on the normal
+      // path: bytes already flowing cannot be replaced by a 409.
+      const turnRejection = args.outputStarted === true
+        ? null
+        : detectConversationTurnRejection(args.failure.status, args.failure.reason);
       runBestEffort('observe context overflow', () => observeContextOverflowFailure({
         siteId: args.selected.site.id,
         modelName: args.modelName,
         status: args.failure.status,
         errorText: args.failure.reason,
       }));
-      runBestEffort('observe conversation turn cap', () => observeConversationTurnCapFailure({
-        siteId: args.selected.site.id,
-        modelName: args.modelName,
-        status: args.failure.status,
-        errorText: args.failure.reason,
-      }));
-      if (disposition.incrementFailure) {
+      if (!turnRejection) {
+        runBestEffort('observe conversation turn cap', () => observeConversationTurnCapFailure({
+          siteId: args.selected.site.id,
+          modelName: args.modelName,
+          status: args.failure.status,
+          errorText: args.failure.reason,
+        }));
+      }
+      if (disposition.incrementFailure && !turnRejection) {
         // Believe the vendor when it says how long to wait (Retry-After /
         // ratelimit-reset). Undefined when the caller had no response to read;
         // the cooldown then stays on the local backoff alone. The field is
@@ -1058,6 +1131,24 @@ export function createSurfaceFailureToolkit(input: {
         billingDetails: attemptCost?.billingDetails,
         upstreamPath: args.upstreamPath,
       });
+
+      if (turnRejection) {
+        runBestEffort('observe conversation turn cap', () => observeConversationTurnCapFailure({
+          siteId: args.selected.site.id,
+          modelName: args.modelName,
+          status: args.failure.status,
+          errorText: args.failure.reason,
+          sentModelTurns: args.sentModelTurns,
+        }));
+        return {
+          action: 'respond',
+          status: 409,
+          payload: buildConversationTurnLimitErrorPayload(
+            args.selected.site.name,
+            '上游已拒绝本次会话的轮次，压缩后仍无法继续',
+          ),
+        };
+      }
 
       const retryDetected = maybeRetry(
         args.retryCount,
