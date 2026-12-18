@@ -223,6 +223,12 @@ export async function selectProxyChannelForAttempt(input: {
   let refreshedRoutes = false;
   let preferredSource: 'sticky' | 'last_success' | null = null;
   let spreadSource: 'sticky' | 'last_success' | null = null;
+  // Set when the session-sticky hit cap drops the binding: the model-level
+  // last-success memory still points at the just-released channel (every
+  // sticky success records it too), so falling through into it would silently
+  // re-lock the same site and starve the weighted distribution. One request
+  // must go through balanced-v2 instead.
+  let stickyCapDropped = false;
 
   const refreshRoutesForFirstAttempt = async (): Promise<boolean> => {
     if (input.retryCount > 0 || refreshedRoutes) return false;
@@ -335,12 +341,13 @@ export async function selectProxyChannelForAttempt(input: {
           // and starving the weighted distribution. Forcing balanced-v2 keeps
           // the long-run request mix aligned with the configured weights.
           proxyChannelCoordinator.clearStickyChannel(input.stickySessionKey, stickyChannelId);
+          stickyCapDropped = true;
         } else {
           selected = await tryPreferredChannel(stickyChannelId, 'sticky');
         }
       }
     }
-    if (!selected && !shouldProbe) {
+    if (!selected && !shouldProbe && !stickyCapDropped) {
       const lastSuccessChannelId = proxyChannelCoordinator.getLastSuccessChannelId({
         requestedModel: input.requestedModel,
         downstreamApiKeyId: input.downstreamApiKeyId,
