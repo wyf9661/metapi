@@ -69,6 +69,37 @@ describe('modelPricingService marketplace catalog', () => {
     expect(entry!.groupPricing.default.inputPerMillion).not.toBe(75);
   });
 
+  it('carries auto_groups so an auto-key bills at the first allowed candidate', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({
+      success: true,
+      auto_groups: ['default', 'lite', 'pro'],
+      data: [{
+        model_name: 'grok-4.7',
+        quota_type: 0,
+        model_ratio: 37.5,
+        completion_ratio: 1,
+        enable_groups: ['default'],
+        billing_mode: 'tiered_expr',
+        billing_expr: 'tier("std", p * 2 + c * 6 + cr * 0.5)',
+      }],
+      group_ratio: { auto: 1, default: 0.35, lite: 0.95, pro: 1 },
+    }));
+
+    const input = {
+      site: { id: 2004, url: 'https://pricing.example.test', platform: 'new-api' },
+      account: { id: 2004, apiToken: 'sk-test' },
+      modelName: 'grok-4.7',
+      promptTokens: 22_157,
+      completionTokens: 100,
+      totalTokens: 22_257,
+      cacheReadTokens: 21_888,
+      promptTokensIncludeCache: true,
+      tokenGroup: 'auto',
+    };
+    const viaEstimate = await (await import('./modelPricingService.js')).estimateProxyCost(input);
+    expect(viaEstimate).toBeCloseTo(0.004229, 6);
+  });
+
   it('does not invent group prices for groups absent from group_ratio', async () => {
     fetchMock.mockResolvedValue(jsonResponse({
       success: true,

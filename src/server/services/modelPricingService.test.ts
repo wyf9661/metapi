@@ -524,6 +524,78 @@ describe('modelPricingService', () => {
   });
 });
 
+describe('NewAPI auto group resolution', () => {
+  // From iGrok's real /api/pricing: auto is a marker (ratio 1 placeholder);
+  // the effective ratio is the first auto_groups candidate the model allows.
+  const groupRatio = { auto: 1, default: 0.35, gpt: 1, '国模-Lite': 0.95, '国模-Pro': 1, '对话分组': 10 };
+  const autoGroups = ['default', '国模-Lite', '国模-Pro'];
+
+  const grok: PricingModel = {
+    modelName: 'grok-4.7',
+    quotaType: 0,
+    modelRatio: 37.5,
+    completionRatio: 1,
+    modelPrice: null,
+    enableGroups: ['default', '对话分组'],
+    billingMode: 'tiered_expr',
+    billingExpr: 'tier("standard", p * 2 + c * 6 + cr * 0.5)',
+  };
+
+  it('resolves auto to the first auto_groups candidate the model is enabled in (default 0.35)', () => {
+    const details = calculateModelUsageBreakdown(
+      grok,
+      {
+        promptTokens: 22_157,
+        completionTokens: 100,
+        totalTokens: 22_257,
+        cacheReadTokens: 21_888,
+        promptTokensIncludeCache: true,
+      },
+      groupRatio,
+      'auto',
+      autoGroups,
+    );
+    // p=269, c=100, cr=21888 → (538+600+10944)*0.35/1e6 = 0.0042287
+    expect(details?.pricing.groupRatio).toBe(0.35);
+    expect(details?.breakdown.totalCost).toBeCloseTo(0.004229, 6);
+  });
+
+  it('falls through to a later auto_groups candidate when the model is not in the first', () => {
+    const deepseek: PricingModel = {
+      ...grok,
+      modelName: 'deepseek-v4.1-flash',
+      enableGroups: ['国模-Lite'],
+      billingExpr: 'tier("lite", p * 2 + c * 8 + cr * 0.1)',
+    };
+    const details = calculateModelUsageBreakdown(
+      deepseek,
+      {
+        promptTokens: 365,
+        completionTokens: 242,
+        totalTokens: 607,
+        cacheReadTokens: 331,
+        promptTokensIncludeCache: true,
+      },
+      groupRatio,
+      'auto',
+      autoGroups,
+    );
+    expect(details?.pricing.groupRatio).toBe(0.95);
+  });
+
+  it('never uses the auto placeholder ratio even without auto_groups data', () => {
+    const details = calculateModelUsageBreakdown(
+      grok,
+      { promptTokens: 1000, completionTokens: 100, totalTokens: 1100 },
+      groupRatio,
+      'auto',
+      undefined,
+    );
+    expect(details?.pricing.groupRatio).not.toBe(1);
+    expect(details?.pricing.groupRatio).toBe(0.35);
+  });
+});
+
 describe('models.dev cache ratio fallback for site-quoted models', () => {
   // The AgentRouter shape: a relay table quoting model/completion ratios
   // but no cache dimension at all.

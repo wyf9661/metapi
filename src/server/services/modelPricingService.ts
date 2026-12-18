@@ -45,6 +45,8 @@ export interface PricingModel {
 interface PricingData {
   models: Map<string, PricingModel>;
   groupRatio: Record<string, number>;
+  /** NewAPI auto-group candidate order; `auto` is a marker, not a price. */
+  autoGroups: string[];
 }
 
 export interface ProxyBillingPricingOverride {
@@ -66,6 +68,7 @@ interface RoutingReferenceCostCacheEntry {
   ttlMs: number;
   models: Map<string, PricingModel>;
   groupRatio: Record<string, number>;
+  autoGroups: string[];
 }
 
 export interface EstimateProxyCostInput {
@@ -320,7 +323,11 @@ function normalizeCommonPricingPayload(payload: unknown): PricingData | null {
   const groupRatio = normalizeGroupRatio(
     (payload as any)?.group_ratio ?? (payload as any)?.base_group_ratio,
   );
-  return { models, groupRatio };
+  const autoGroupsRaw = (payload as any)?.auto_groups;
+  const autoGroups = Array.isArray(autoGroupsRaw)
+    ? autoGroupsRaw.map((item: unknown) => String(item || '').trim()).filter(Boolean)
+    : [];
+  return { models, groupRatio, autoGroups };
 }
 
 async function fetchJson(url: string, options?: UndiciRequestInit): Promise<unknown> {
@@ -450,6 +457,7 @@ function syncRoutingReferenceCostCache(
     ttlMs,
     models: data.models,
     groupRatio: data.groupRatio,
+    autoGroups: data.autoGroups,
   });
 }
 
@@ -579,6 +587,7 @@ export function getCachedModelRoutingReferenceCost(input: {
       ROUTING_REFERENCE_USAGE,
       cached.groupRatio,
       input.tokenGroup ?? null,
+      cached.autoGroups,
     );
   } catch (error) {
     // A single upstream model with an expression this build cannot evaluate
@@ -624,12 +633,41 @@ function resolveModel(modelName: string, data: PricingData): PricingModel | null
   return null;
 }
 
-function resolveGroupMultiplier(model: PricingModel, groupRatio: Record<string, number>, tokenGroup?: string | null): number {
+function resolveGroupMultiplier(
+  model: PricingModel,
+  groupRatio: Record<string, number>,
+  tokenGroup?: string | null,
+  autoGroups?: string[],
+): number {
+  const normalizedGroup = tokenGroup?.trim();
+  if (normalizedGroup === 'auto') {
+    // NewAPI's `auto` is a marker: the key tries auto_groups in order and
+    // NewAPI bills at the first group the model is enabled in. group_ratio.auto
+    // is only a placeholder (usually 1) and must never be the settlement rate.
+    // Resolve the same way as a plain key whose group is not in group_ratio.
+    const candidates = (autoGroups && autoGroups.length > 0)
+      ? autoGroups
+      : model.enableGroups;
+    // Auto tries candidates in priority order, but only groups the model is
+    // actually enabled in (and that the pricing table knows a ratio for).
+    for (const group of candidates) {
+      if (group !== 'auto' && model.enableGroups.includes(group) && groupRatio[group] !== undefined) {
+        return groupRatio[group];
+      }
+    }
+    // If auto_groups is absent, fall back to any enabled group with a ratio.
+    for (const group of model.enableGroups) {
+      if (group !== 'auto' && groupRatio[group] !== undefined) return groupRatio[group];
+    }
+    if (groupRatio[DEFAULT_GROUP] !== undefined) return groupRatio[DEFAULT_GROUP];
+    return 1;
+  }
+
   // When the API key's bound group is known (synced from upstream /api/token/),
   // use that group's ratio directly — it reflects which channel the request
   // actually routes through, not just which groups the model is listed in.
-  if (tokenGroup && groupRatio[tokenGroup] !== undefined) {
-    return groupRatio[tokenGroup];
+  if (normalizedGroup && groupRatio[normalizedGroup] !== undefined) {
+    return groupRatio[normalizedGroup];
   }
 
   // Fallback: pick the first of the model's enableGroups that has a ratio.
@@ -778,13 +816,14 @@ export function calculateModelUsageBreakdown(
   },
   groupRatio: Record<string, number>,
   tokenGroup?: string | null,
+  autoGroups?: string[],
 ): ProxyBillingDetails | null {
   const model = withModelsDevCacheRatios(rawModel);
   if (model.quotaType === 1) {
     return null;
   }
 
-  const multiplier = resolveGroupMultiplier(model, groupRatio, tokenGroup);
+  const multiplier = resolveGroupMultiplier(model, groupRatio, tokenGroup, autoGroups);
   const normalizedUsage = normalizeUsageBreakdownInput(usage);
 
   // NewAPI tiered_expr billing: evaluate the expression. The breakdown's
@@ -941,25 +980,26 @@ export function calculateModelUsageCost(
   },
   groupRatio: Record<string, number>,
   tokenGroup?: string | null,
+  autoGroups?: string[],
 ): number {
   // NewAPI tiered_expr billing: evaluate the expression instead of using modelRatio × multiplier
   if (model.billingMode === 'tiered_expr' && model.billingExpr) {
     const normalized = normalizeUsageBreakdownInput(usage);
     const params = buildTieredParams(normalized);
     const { cost } = evaluateTieredExpr(model.billingExpr, params);
-    const multiplier = resolveGroupMultiplier(model, groupRatio, tokenGroup);
+    const multiplier = resolveGroupMultiplier(model, groupRatio, tokenGroup, autoGroups);
     // formula: $ = cost × GroupRatio / 1_000_000
     // (QuotaPerUnit=500000, 1e6 = QuotaPerUnit × 2, same as NewAPI)
     return roundCost((cost * multiplier) / 1_000_000);
   }
 
-  const multiplier = resolveGroupMultiplier(model, groupRatio, tokenGroup);
+  const multiplier = resolveGroupMultiplier(model, groupRatio, tokenGroup, autoGroups);
 
   if (model.quotaType === 1) {
     return roundCost(calculatePerCallCost(model.modelPrice, multiplier));
   }
 
-  return calculateModelUsageBreakdown(model, usage, groupRatio, tokenGroup)?.breakdown.totalCost ?? 0;
+  return calculateModelUsageBreakdown(model, usage, groupRatio, tokenGroup, autoGroups)?.breakdown.totalCost ?? 0;
 }
 
 function deriveTieredReferencePricing(
@@ -1112,7 +1152,7 @@ export async function estimateProxyCost(input: EstimateProxyCostInput): Promise<
       return estimateWithModelsDevOrFallback(input, usage, totalTokens);
     }
 
-    return calculateModelUsageCost(model, usage, pricingData.groupRatio, input.tokenGroup);
+    return calculateModelUsageCost(model, usage, pricingData.groupRatio, input.tokenGroup, pricingData.autoGroups);
   } catch {
     return fallbackTokenCost(totalTokens, input.site.platform);
   }
@@ -1185,7 +1225,7 @@ export async function buildProxyBillingDetails(input: EstimateProxyCostInput): P
       return buildModelsDevBillingDetails(input.modelName, usage);
     }
 
-    return calculateModelUsageBreakdown(model, usage, pricingData.groupRatio, input.tokenGroup);
+    return calculateModelUsageBreakdown(model, usage, pricingData.groupRatio, input.tokenGroup, pricingData.autoGroups);
   } catch {
     return null;
   }
