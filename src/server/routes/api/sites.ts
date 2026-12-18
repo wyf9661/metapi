@@ -14,6 +14,7 @@ import { parseSiteParamOverrideInput } from '../../services/siteParamOverride.js
 import { parseSiteCustomHeadersInput } from '../../services/siteCustomHeaders.js';
 import { getCredentialModeFromExtraConfig, getSub2ApiSubscriptionFromExtraConfig } from '../../services/accountExtraConfig.js';
 import { normalizeSiteCheckinConfig, presentSiteCheckinConfig } from '../../services/siteCheckinConfigService.js';
+import { normalizeSiteQuotaGrantConfig, presentSiteQuotaGrantConfig } from '../../services/siteQuotaGrantConfigService.js';
 import {
   aggregateSiteRuntimeHealth,
   extractRuntimeHealth,
@@ -301,6 +302,7 @@ async function attachSiteApiEndpoints<T extends { id: number }>(siteRows: T[]) {
   return siteRows.map((row) => ({
     ...row,
     ...presentSiteCheckinConfig((row as T & { checkinConfig?: unknown }).checkinConfig),
+    ...presentSiteQuotaGrantConfig((row as T & { quotaGrantConfig?: unknown }).quotaGrantConfig),
     apiEndpoints: bySiteId.get(row.id) || [],
   }));
 }
@@ -609,6 +611,8 @@ export async function sitesRoutes(app: FastifyInstance) {
     const accountIdToSiteId: Record<number, number> = {};
 
     for (const row of accountRows) {
+      // Permanent balance only: timed grants are shown separately per account and
+      // never inflate the site's stored balance.
       totalBalanceBySiteId[row.siteId] = roundMetric((totalBalanceBySiteId[row.siteId] || 0) + Number(row.balance || 0));
       totalBalanceUsedBySiteId[row.siteId] = roundMetric((totalBalanceUsedBySiteId[row.siteId] || 0) + Number(row.balanceUsed || 0));
       // A MetAPI peer reports today's income via its admin-only overview,
@@ -619,7 +623,15 @@ export async function sitesRoutes(app: FastifyInstance) {
       // Sub2API sites credit balance via redemption codes; the balance refresh
       // keeps a display-only positive delta so the balance column shows it.
       const balanceDeltaIncome = getBalanceDeltaIncomeValue(row.extraConfig, localDay);
-      const accountReward = Math.max(rewardByAccount[row.id] || 0, todayIncome, balanceDeltaIncome);
+      // A parsed local check-in reward is the authoritative "today's check-in
+      // income"; the income snapshot is only a fallback for when no reward was
+      // parsed. Some modified forks keep today_income cumulative/site-wide,
+      // where the raw value would otherwise dominate a real reward (a 2026
+      // baseline reported for a 10.82 check-in).
+      const parsedReward = rewardByAccount[row.id] || 0;
+      const accountReward = parsedReward > 0
+        ? Math.max(parsedReward, balanceDeltaIncome)
+        : Math.max(parsedReward, todayIncome, balanceDeltaIncome);
       totalTodayRewardBySiteId[row.siteId] = roundMetric((totalTodayRewardBySiteId[row.siteId] || 0) + accountReward);
       totalTodaySpendBySiteId[row.siteId] = roundMetric((totalTodaySpendBySiteId[row.siteId] || 0) + (spendByAccount[row.id] || 0));
       subscriptionBySiteId[row.siteId] = aggregateSiteSubscription(subscriptionBySiteId[row.siteId], row.extraConfig);
@@ -867,6 +879,9 @@ export async function sitesRoutes(app: FastifyInstance) {
     let checkinConfig: string | null;
     try { checkinConfig = normalizeSiteCheckinConfig(createBody.checkinConfig, canonicalUrl); }
     catch { return reply.code(400).send({ error: 'Invalid checkinConfig. Check paths, response rules and timezone.' }); }
+    let quotaGrantConfig: string | null;
+    try { quotaGrantConfig = normalizeSiteQuotaGrantConfig(createBody.quotaGrantConfig, canonicalUrl); }
+    catch { return reply.code(400).send({ error: 'Invalid quotaGrantConfig. Check paths and field mappings.' }); }
     const detectionUrl = analyzedPrimarySiteUrl.canonicalUrl || canonicalUrl;
     const canonicalPlatform = normalizeSitePlatform(platform);
     let detectedPlatform = canonicalPlatform;
@@ -897,6 +912,7 @@ export async function sitesRoutes(app: FastifyInstance) {
           protocolProfile: typeof (createBody as any).protocolProfile === 'string' ? (createBody as any).protocolProfile : null,
           externalCheckinUrl: normalizedExternalCheckinUrl.url,
           checkinConfig,
+          quotaGrantConfig,
           status: normalizedStatus ?? 'active',
           isPinned: normalizedPinned ?? false,
           sortOrder: normalizedSortOrder ?? (maxSortOrder + 1),
@@ -1033,6 +1049,10 @@ export async function sitesRoutes(app: FastifyInstance) {
     if (body.checkinConfig !== undefined || (body.url !== undefined && existingSite.checkinConfig)) {
       try { updates.checkinConfig = normalizeSiteCheckinConfig(body.checkinConfig === undefined ? existingSite.checkinConfig : body.checkinConfig, nextUrl); }
       catch { return reply.code(400).send({ error: 'Invalid checkinConfig. Check paths, response rules and timezone.' }); }
+    }
+    if (body.quotaGrantConfig !== undefined || (body.url !== undefined && existingSite.quotaGrantConfig)) {
+      try { updates.quotaGrantConfig = normalizeSiteQuotaGrantConfig(body.quotaGrantConfig === undefined ? existingSite.quotaGrantConfig : body.quotaGrantConfig, nextUrl); }
+      catch { return reply.code(400).send({ error: 'Invalid quotaGrantConfig. Check paths and field mappings.' }); }
     }
     if (body.name !== undefined) updates.name = body.name;
     if (body.url !== undefined) updates.url = nextUrl;

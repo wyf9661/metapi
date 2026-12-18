@@ -69,6 +69,15 @@ export class NewApiAdapter extends BasePlatformAdapter {
   }
   readonly platformName: string = 'new-api';
 
+  /**
+   * Public entry for services that must reuse the shield/cookie-aware fetch
+   * (e.g. the quota-grant reader): protected fetchJson is not callable there,
+   * but the WAF fallbacks are exactly what those reads need on v2-token sites.
+   */
+  async fetchJsonShieldAware<T>(url: string, options?: UndiciRequestInit): Promise<T> {
+    return this.fetchJson<T>(url, options);
+  }
+
   protected override async fetchJson<T>(url: string, options?: UndiciRequestInit): Promise<T> {
     const result = await fetchJsonWithShieldCookieRetry<T>(url, options);
     if (result.failure) throw new NewApiShieldError(result.failure);

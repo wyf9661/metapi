@@ -59,6 +59,7 @@ export const sites = sqliteTable('sites', {
   url: text('url').notNull(),
   externalCheckinUrl: text('external_checkin_url'),
   checkinConfig: text('checkin_config'), // Versioned declarative HTTP check-in configuration
+  quotaGrantConfig: text('quota_grant_config'), // Versioned declarative timed-quota (grant) reader
   platform: text('platform').notNull(), // 'new-api' | 'one-api' | 'sub2api' | 'openai' | 'claude' | 'gemini' | 'codex' | 'gemini-cli' | 'antigravity'
   proxyUrl: text('proxy_url'),
   customHeaders: text('custom_headers'),

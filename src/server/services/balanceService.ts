@@ -1,5 +1,8 @@
 import { db, schema } from '../db/index.js';
 import { parseSiteCheckinConfig } from '../shared/siteCheckin.js';
+import { parseSiteQuotaGrantConfig } from '../shared/siteQuotaGrant.js';
+import { registerGrantAccount, resetGrantSpend, unregisterGrantAccount } from './grantSpendTracker.js';
+import { readQuotaGrant } from './quotaGrantService.js';
 import { getAdapter } from './platforms/index.js';
 import { eq, or } from 'drizzle-orm';
 import { appendSessionTokenRebindHint, isTokenExpiredError } from './alertRules.js';
@@ -489,6 +492,38 @@ export async function refreshBalance(accountId: number) {
   const existingRuntimeHealth = extractRuntimeHealth(nextExtraConfig);
   const keepUnsupportedCheckinDegraded = isUnsupportedCheckinRuntimeHealth(existingRuntimeHealth);
 
+  // Timed quota grants (optional, per-site declarative config). A successful
+  // read re-caches the grant buckets in extraConfig and resets the local spend
+  // overlay; a failed read keeps the previous buckets and the overlay, and the
+  // expiry comparison decides whether they still count (fail closed on time,
+  // conservative on amount).
+  let grantConfig: ReturnType<typeof parseSiteQuotaGrantConfig> = null;
+  try { grantConfig = parseSiteQuotaGrantConfig(site.quotaGrantConfig); } catch { /* malformed config -> ignore */ }
+  if (grantConfig?.enabled) {
+    try {
+      // Prefer the platform adapter's shield/cookie-aware fetch: several
+      // new-api forks reject plain bearer reads while the adapter path works.
+      const shieldAware = adapter as unknown as { fetchJsonShieldAware?: <T>(u: string, o?: unknown) => Promise<T> };
+      const grantFetcher = typeof shieldAware.fetchJsonShieldAware === 'function'
+        ? (url: string, reqInit: unknown) => shieldAware.fetchJsonShieldAware!<Record<string, unknown>>(url, reqInit)
+        : undefined;
+      const summary = await readQuotaGrant({
+        site: site as Parameters<typeof readQuotaGrant>[0]['site'],
+        account: { accessToken: activeAccessToken, extraConfig: activeExtraConfig },
+        config: grantConfig,
+        fetcher: grantFetcher,
+        platformUserId,
+      });
+      nextExtraConfig = mergeAccountExtraConfig(nextExtraConfig, { quotaGrant: summary });
+      registerGrantAccount(account.id);
+      resetGrantSpend(account.id);
+    } catch {
+      // Keep the previous buckets and the spend overlay; next sync corrects.
+    }
+  } else {
+    unregisterGrantAccount(account.id);
+  }
+
   const updates: Record<string, unknown> = {
     balance: balanceInfo.balance,
     balanceUsed: balanceInfo.used,
@@ -521,6 +556,69 @@ export async function refreshBalance(accountId: number) {
   resetTokenExpiredSightings(account.id);
 
   return balanceInfo;
+}
+
+/**
+ * Lightweight grant reconciliation: re-read only the grant document for
+ * accounts on grant-configured sites and refresh the cached buckets. This runs
+ * on a short interval (5 min) so the request-granular spend overlay gets
+ * corrected quickly; it never touches the full balance refresh path.
+ */
+export async function refreshGrantQuotas(): Promise<{ synced: number; failed: number; skipped: number }> {
+  const rows = await db
+    .select()
+    .from(schema.accounts)
+    .innerJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id))
+    .all();
+
+  let synced = 0;
+  let failed = 0;
+  let skipped = 0;
+
+  for (const row of rows) {
+    const account = row.accounts;
+    const site = row.sites;
+    if (site.status === 'disabled' || account.status !== 'active') { skipped += 1; continue; }
+    let grantConfig: ReturnType<typeof parseSiteQuotaGrantConfig> = null;
+    try { grantConfig = parseSiteQuotaGrantConfig(site.quotaGrantConfig); } catch { skipped += 1; continue; }
+    if (!grantConfig?.enabled) { skipped += 1; continue; }
+    if (isApiKeyConnection(account)) { skipped += 1; continue; }
+
+    const adapter = getAdapter(site.platform);
+    if (!adapter) { skipped += 1; continue; }
+
+    const platformUserId = resolvePlatformUserId(account.extraConfig, account.username);
+    const storedManagementToken = getNewApiManagementTokenFromExtraConfig(account.extraConfig);
+    const activeAccessToken = storedManagementToken || account.accessToken;
+
+    try {
+      const shieldAware = adapter as unknown as { fetchJsonShieldAware?: <T>(u: string, o?: unknown) => Promise<T> };
+      const grantFetcher = typeof shieldAware.fetchJsonShieldAware === 'function'
+        ? (url: string, reqInit: unknown) => shieldAware.fetchJsonShieldAware!<Record<string, unknown>>(url, reqInit)
+        : undefined;
+      const summary = await readQuotaGrant({
+        site: site as Parameters<typeof readQuotaGrant>[0]['site'],
+        account: { accessToken: activeAccessToken, extraConfig: account.extraConfig },
+        config: grantConfig,
+        fetcher: grantFetcher,
+        platformUserId,
+      });
+      const nextExtraConfig = mergeAccountExtraConfig(account.extraConfig, { quotaGrant: summary });
+      await db.update(schema.accounts)
+        .set({ extraConfig: nextExtraConfig, updatedAt: new Date().toISOString() })
+        .where(eq(schema.accounts.id, account.id))
+        .run();
+      registerGrantAccount(account.id);
+      resetGrantSpend(account.id);
+      synced += 1;
+    } catch {
+      // Keep the previous buckets and the spend overlay; next pass retries.
+      registerGrantAccount(account.id);
+      failed += 1;
+    }
+  }
+
+  return { synced, failed, skipped };
 }
 
 export async function refreshAllBalances() {

@@ -379,6 +379,13 @@
       "when": 1797479863292,
       "tag": "0055_site_custom_checkin",
       "breakpoints": true
+    },
+    {
+      "idx": 54,
+      "version": "7",
+      "when": 1797600000000,
+      "tag": "0056_site_quota_grant",
+      "breakpoints": true
     }
   ]
 }

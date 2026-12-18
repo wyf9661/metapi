@@ -2705,6 +2705,13 @@
           "nullable": true,
           "defaultValue": null,
           "primaryKey": false
+        },
+        "quota_grant_config": {
+          "logicalType": "json",
+          "notNull": false,
+          "nullable": true,
+          "defaultValue": null,
+          "primaryKey": false
         }
       }
     },

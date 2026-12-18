@@ -2,6 +2,8 @@ import { config } from '../config.js';
 import { getCredentialModeFromExtraConfig } from './accountExtraConfig.js';
 import { getCachedModelRoutingReferenceCost } from './modelPricingService.js';
 import { computeBalanceCoverage } from './routeScoringShadow.js';
+import { resolveRouteGateBalance } from '../shared/siteQuotaGrant.js';
+import { getGrantSpendSinceSync } from './grantSpendTracker.js';
 
 /**
  * Sticky/last-success preferred hops skip the balanced-v2 score, so a session
@@ -113,9 +115,12 @@ export function resolvePreferredBalanceCoverage(
   const lastBalanceRefresh = account.lastBalanceRefresh;
   const balanceRefreshed = typeof lastBalanceRefresh === 'string' && lastBalanceRefresh.trim().length > 0;
   if (!isSessionCredential || !balanceRefreshed) return null;
-  const balanceRaw = account.balance;
-  const balance = typeof balanceRaw === 'number' && Number.isFinite(balanceRaw) ? balanceRaw : null;
-  if (balance == null) return null;
   const cost = resolveEffectiveUnitCost(candidate, modelName);
+  const balance = resolveRouteGateBalance({
+    account,
+    spentSinceSync: getGrantSpendSinceSync(account.id),
+    unitCost: cost.unitCost,
+  });
+  if (balance == null) return null;
   return computeBalanceCoverage(balance, cost.unitCost);
 }

@@ -25,8 +25,9 @@ describe('custom check-in persistence', () => {
 
   it('appends the check-in migration without changing deployed journal positions', () => {
     expect(journal.entries.map((entry) => entry.idx)).toEqual(journal.entries.map((_, index) => index));
-    expect(journal.entries.slice(-3).map((entry) => entry.tag)).toEqual([
+    expect(journal.entries.slice(-4).map((entry) => entry.tag)).toEqual([
       '0053_site_unredacted', '0054_redaction_records', '0055_site_custom_checkin',
+      '0056_site_quota_grant',
     ]);
     const previous = journal.entries.at(-2)!;
     const added = journal.entries.at(-1)!;
@@ -55,13 +56,17 @@ describe('custom check-in persistence', () => {
 
       expect(sqlite.prepare('SELECT * FROM sites').get()).toEqual({
         id: 1, name: 'existing site', unredacted: 1, checkin_config: null,
+        quota_grant_config: null,
       });
       expect(sqlite.prepare('SELECT * FROM checkin_logs').get()).toEqual({
         id: 1, account_id: 41, status: 'success', reward: '2.5', reward_details: null,
       });
       expect(sqlite.prepare('SELECT * FROM redaction_records').get()).toEqual({ id: 1, masked: 3 });
+      const checkinEntry = journal.entries.find((entry) => entry.tag === '0055_site_custom_checkin')!;
       expect(sqlite.prepare('SELECT created_at FROM __drizzle_migrations ORDER BY created_at').all()).toEqual([
-        { created_at: deployed.when }, { created_at: journal.entries.at(-1)!.when },
+        { created_at: deployed.when },
+        { created_at: checkinEntry.when },
+        { created_at: journal.entries.at(-1)!.when },
       ]);
     } finally {
       sqlite.close();

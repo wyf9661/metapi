@@ -5,6 +5,8 @@ import {
   type AccountCredentialMode,
 } from './accountExtraConfig.js';
 import { presentSiteCheckinConfig } from './siteCheckinConfigService.js';
+import { activeGrantAmount, readCachedGrantState } from '../shared/siteQuotaGrant.js';
+import { getGrantSpendSinceSync } from './grantSpendTracker.js';
 import { parseSiteCheckinConfig } from '../shared/siteCheckin.js';
 import {
   buildRuntimeHealthForAccount,
@@ -189,6 +191,15 @@ async function loadAccountsSnapshotPayload(): Promise<AccountsSnapshotPayload> {
       const capabilities = buildCapabilitiesForAccount(row.accounts, row.sites);
       return {
         ...row.accounts,
+        grantRemaining: (() => {
+          const state = readCachedGrantState(row.accounts.extraConfig);
+          if (!state) return null;
+          const remaining = activeGrantAmount(state.buckets, Date.now(), state.bufferMs) - getGrantSpendSinceSync(row.accounts.id);
+          return Math.max(0, Math.round(remaining * 1_000_000) / 1_000_000);
+        })(),
+        grantExpiresAt: readCachedGrantState(row.accounts.extraConfig)?.buckets
+          ?.filter((b) => b.expiresAt > Date.now())
+          .reduce<number | null>((acc, b) => (acc == null || b.expiresAt < acc ? b.expiresAt : acc), null) ?? null,
         accessToken: maskToken(row.accounts.accessToken, row.sites.platform),
         apiToken: maskToken(row.accounts.apiToken, row.sites.platform),
         site: { ...row.sites, ...presentSiteCheckinConfig(row.sites.checkinConfig) },

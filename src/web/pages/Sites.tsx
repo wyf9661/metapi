@@ -613,6 +613,21 @@ export default function Sites() {
       customHeadersOverrideRequestHeaders: selectedOauthProvider ? false : !!form.customHeadersOverrideRequestHeaders,
       unredacted: selectedOauthProvider ? false : !!form.unredacted,
       paramOverride: selectedOauthProvider ? null : (String(form.paramOverride ?? '').trim() || null),
+      quotaGrantConfig: selectedOauthProvider ? null : (form.quotaGrantEnabled
+        ? {
+          version: 1,
+          enabled: true,
+          mode: 'sum-unexpired',
+          request: { method: 'GET', path: String(form.quotaGrantPath ?? '').trim() },
+          itemsPath: String(form.quotaGrantItemsPath ?? '').trim(),
+          amountPath: String(form.quotaGrantAmountPath ?? '').trim(),
+          expiresAtPath: String(form.quotaGrantExpiresAtPath ?? '').trim(),
+          divisor: Number(form.quotaGrantDivisor) > 0 ? Number(form.quotaGrantDivisor) : 500000,
+          expiryBufferSeconds: Number(form.quotaGrantExpiryBufferSeconds) >= 0 ? Math.trunc(Number(form.quotaGrantExpiryBufferSeconds)) : 0,
+          reserveRequests: Number(form.quotaGrantReserveRequests) >= 0 ? Math.trunc(Number(form.quotaGrantReserveRequests)) : 2,
+          allowPermanentOverflow: !!form.quotaGrantAllowPermanentOverflow,
+        }
+        : null),
       globalWeight: Number(parsedGlobalWeight.toFixed(3)),
       protocolProfile: selectedOauthProvider
         ? JSON.stringify({ preferResponses: false, preferMessages: false, requireCodexClient: false, credentialMode: 'auto' })
@@ -1525,6 +1540,86 @@ export default function Sites() {
               />
               {tr('从不脱敏本站请求（用于自己的中转服务）')}
             </label>
+            <div style={{ padding: 14, border: '1px solid var(--color-border)', borderRadius: 'var(--radius-sm)', background: 'color-mix(in srgb, var(--color-surface) 82%, transparent)' }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={form.quotaGrantEnabled}
+                  onChange={(e) => setForm((prev) => ({ ...prev, quotaGrantEnabled: e.target.checked }))}
+                />
+                {tr('临时额度（签到赠送、带到期时间）')}
+              </label>
+              <div style={{ fontSize: 12, color: 'var(--color-text-muted)', lineHeight: 1.5, margin: '6px 0 8px' }}>
+                {tr('启用后，路由使用的余额 = 永久余额 + 未过期的临时额度；额度过期或耗尽会自动停止路由到该账号。')}
+              </div>
+              {form.quotaGrantEnabled && (
+                <div style={{ display: 'grid', gap: 8 }}>
+                  <input
+                    aria-label={tr('临时额度接口路径')}
+                    placeholder="/api/user/checkin"
+                    value={form.quotaGrantPath}
+                    onChange={(e) => setForm((prev) => ({ ...prev, quotaGrantPath: e.target.value }))}
+                    style={formInputStyle}
+                  />
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                    <input
+                      aria-label={tr('额度列表字段')}
+                      placeholder={tr('额度列表字段，如 data.grants.records')}
+                      value={form.quotaGrantItemsPath}
+                      onChange={(e) => setForm((prev) => ({ ...prev, quotaGrantItemsPath: e.target.value }))}
+                      style={formInputStyle}
+                    />
+                    <input
+                      aria-label={tr('额度金额字段')}
+                      placeholder={tr('金额字段，如 available')}
+                      value={form.quotaGrantAmountPath}
+                      onChange={(e) => setForm((prev) => ({ ...prev, quotaGrantAmountPath: e.target.value }))}
+                      style={formInputStyle}
+                    />
+                    <input
+                      aria-label={tr('到期时间字段')}
+                      placeholder={tr('到期字段，如 expires_at')}
+                      value={form.quotaGrantExpiresAtPath}
+                      onChange={(e) => setForm((prev) => ({ ...prev, quotaGrantExpiresAtPath: e.target.value }))}
+                      style={formInputStyle}
+                    />
+                    <input
+                      aria-label={tr('额度单位除数')}
+                      placeholder={tr('单位除数，默认 500000')}
+                      value={form.quotaGrantDivisor}
+                      onChange={(e) => setForm((prev) => ({ ...prev, quotaGrantDivisor: e.target.value }))}
+                      style={formInputStyle}
+                    />
+                    <input
+                      aria-label={tr('提前失效秒数')}
+                      placeholder={tr('提前失效秒数，默认 0')}
+                      value={form.quotaGrantExpiryBufferSeconds}
+                      onChange={(e) => setForm((prev) => ({ ...prev, quotaGrantExpiryBufferSeconds: e.target.value }))}
+                      style={formInputStyle}
+                    />
+                    <input
+                      aria-label={tr('保留请求数')}
+                      placeholder={tr('保留请求数，默认 2')}
+                      value={form.quotaGrantReserveRequests}
+                      onChange={(e) => setForm((prev) => ({ ...prev, quotaGrantReserveRequests: e.target.value }))}
+                      style={formInputStyle}
+                    />
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={form.quotaGrantAllowPermanentOverflow}
+                        onChange={(e) => setForm((prev) => ({ ...prev, quotaGrantAllowPermanentOverflow: e.target.checked }))}
+                      />
+                      {tr('允许溢出到永久余额')}
+                    </label>
+                  </div>
+                  <div style={{ fontSize: 12, color: 'var(--color-text-muted)', lineHeight: 1.5 }}>
+                    {tr('字段路径相对接口返回的 JSON：列表可以是一个数组，也可以是单个对象。到期时间为 Unix 秒或毫秒。')}
+                  </div>
+                </div>
+              )}
+            </div>
+
             <div style={{ padding: 14, border: '1px solid var(--color-border)', borderRadius: 'var(--radius-sm)', background: 'color-mix(in srgb, var(--color-surface) 82%, transparent)' }}>
               <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 4 }}>{tr('请求体参数覆盖（paramOverride）')}</div>
               <div style={{ fontSize: 12, color: 'var(--color-text-muted)', lineHeight: 1.5, marginBottom: 8 }}>{tr('JSON 对象，转发请求时合并进上游请求体（顶层字段覆盖客户端传参）。例如：')}<code style={{ fontFamily: 'var(--font-mono)', fontSize: 12 }}>{'{"max_tokens": 64, "temperature": 0}'}</code>{tr('。留空表示不覆盖。')}</div>

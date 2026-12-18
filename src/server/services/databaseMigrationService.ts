@@ -353,13 +353,14 @@ function buildStatements(
   for (const row of snapshot.accounts.sites) {
     statements.push({
       table: 'sites',
-      columns: ['id', 'name', 'url', 'external_checkin_url', 'checkin_config', 'platform', 'proxy_url', 'custom_headers', 'param_override', 'custom_headers_override_request_headers', 'unredacted', 'protocol_profile', 'status', 'is_pinned', 'sort_order', 'global_weight', 'api_key', 'post_refresh_probe_enabled', 'post_refresh_probe_model', 'post_refresh_probe_scope', 'post_refresh_probe_latency_threshold_ms', 'created_at', 'updated_at'],
+      columns: ['id', 'name', 'url', 'external_checkin_url', 'checkin_config', 'quota_grant_config', 'platform', 'proxy_url', 'custom_headers', 'param_override', 'custom_headers_override_request_headers', 'unredacted', 'protocol_profile', 'status', 'is_pinned', 'sort_order', 'global_weight', 'api_key', 'post_refresh_probe_enabled', 'post_refresh_probe_model', 'post_refresh_probe_scope', 'post_refresh_probe_latency_threshold_ms', 'created_at', 'updated_at'],
       values: [
         asNumber(row.id, 0),
         asNullableString(row.name),
         asNullableString(row.url),
         asNullableString(row.externalCheckinUrl),
         serializeColumnValue('sites', 'checkin_config', row.checkinConfig, contract),
+        serializeColumnValue('sites', 'quota_grant_config', row.quotaGrantConfig, contract),
         asNullableString(row.platform),
         asNullableString(row.proxyUrl),
         serializeColumnValue('sites', 'custom_headers', row.customHeaders, contract),

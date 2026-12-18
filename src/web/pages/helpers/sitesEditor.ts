@@ -24,6 +24,16 @@ export type SiteForm = {
   unredacted: boolean;
   /** JSON string merged into every outbound JSON request body (top-level keys win). */
   paramOverride: string;
+  /** Timed quota grants (optional): spendable = balance + unexpired grants. */
+  quotaGrantEnabled: boolean;
+  quotaGrantPath: string;
+  quotaGrantItemsPath: string;
+  quotaGrantAmountPath: string;
+  quotaGrantExpiresAtPath: string;
+  quotaGrantDivisor: string;
+  quotaGrantExpiryBufferSeconds: string;
+  quotaGrantReserveRequests: string;
+  quotaGrantAllowPermanentOverflow: boolean;
   globalWeight: string;
   protocolProfile: {
     preferResponses: boolean;
@@ -53,6 +63,7 @@ export type SiteSavePayload = {
   customHeadersOverrideRequestHeaders: boolean;
   unredacted: boolean;
   paramOverride?: string | null;
+  quotaGrantConfig?: unknown;
   globalWeight: number;
   protocolProfile?: string | null;
 };
@@ -255,6 +266,15 @@ export function emptySiteForm(): SiteForm {
     customHeadersOverrideRequestHeaders: false,
     unredacted: false,
     paramOverride: '',
+    quotaGrantEnabled: false,
+    quotaGrantPath: '/api/user/checkin',
+    quotaGrantItemsPath: 'data.grants.records',
+    quotaGrantAmountPath: 'available',
+    quotaGrantExpiresAtPath: 'expires_at',
+    quotaGrantDivisor: '500000',
+    quotaGrantExpiryBufferSeconds: '0',
+    quotaGrantReserveRequests: '2',
+    quotaGrantAllowPermanentOverflow: false,
     protocolProfile: {
       preferResponses: false,
       preferMessages: false,
@@ -338,6 +358,15 @@ export function siteFormFromSite(site: Partial<Omit<SiteForm, 'apiEndpoints' | '
     customHeadersOverrideRequestHeaders: !!site.customHeadersOverrideRequestHeaders,
     unredacted: !!site.unredacted,
     paramOverride: typeof (site as any).paramOverride === 'string' ? (site as any).paramOverride : '',
+    quotaGrantEnabled: !!((site as any).quotaGrantConfig && typeof (site as any).quotaGrantConfig === 'object'),
+    quotaGrantPath: typeof (site as any).quotaGrantConfig?.request?.path === 'string' ? (site as any).quotaGrantConfig.request.path : '/api/user/checkin',
+    quotaGrantItemsPath: typeof (site as any).quotaGrantConfig?.itemsPath === 'string' ? (site as any).quotaGrantConfig.itemsPath : 'data.grants.records',
+    quotaGrantAmountPath: typeof (site as any).quotaGrantConfig?.amountPath === 'string' ? (site as any).quotaGrantConfig.amountPath : 'available',
+    quotaGrantExpiresAtPath: typeof (site as any).quotaGrantConfig?.expiresAtPath === 'string' ? (site as any).quotaGrantConfig.expiresAtPath : 'expires_at',
+    quotaGrantDivisor: Number.isFinite(Number((site as any).quotaGrantConfig?.divisor)) ? String((site as any).quotaGrantConfig.divisor) : '500000',
+    quotaGrantExpiryBufferSeconds: Number.isFinite(Number((site as any).quotaGrantConfig?.expiryBufferSeconds)) ? String((site as any).quotaGrantConfig.expiryBufferSeconds) : '0',
+    quotaGrantReserveRequests: Number.isFinite(Number((site as any).quotaGrantConfig?.reserveRequests)) ? String((site as any).quotaGrantConfig.reserveRequests) : '2',
+    quotaGrantAllowPermanentOverflow: (site as any).quotaGrantConfig?.allowPermanentOverflow === true,
     protocolProfile: (() => {
       try {
         const raw = typeof (site as any).protocolProfile === 'string' ? JSON.parse((site as any).protocolProfile) : null;

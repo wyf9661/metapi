@@ -1,2 +1,1 @@
-ALTER TABLE `checkin_logs` ADD COLUMN `reward_details` JSON;
-ALTER TABLE `sites` ADD COLUMN `checkin_config` JSON;
+ALTER TABLE `sites` ADD COLUMN `quota_grant_config` JSON;

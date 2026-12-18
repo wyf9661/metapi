@@ -3,7 +3,7 @@ import type { ScheduledTask } from 'node-cron';
 import { eq } from 'drizzle-orm';
 import { config } from '../config.js';
 import { db, schema } from '../db/index.js';
-import { recoverAccountSession, refreshAllBalances } from './balanceService.js';
+import { recoverAccountSession, refreshAllBalances, refreshGrantQuotas } from './balanceService.js';
 import { formatUtcSqlDateTime } from './localTimeService.js';
 import { buildCheckinSummaryMessage, checkinAll } from './checkinService.js';
 import * as routeRefreshWorkflow from './routeRefreshWorkflow.js';
@@ -327,6 +327,41 @@ function startCheckinSchedule() {
   checkinTask = createCheckinTask(config.checkinCron);
 }
 
+// Grant reconciliation cadence: short on purpose. The routing gate subtracts
+// request-granular spend locally; this pass is the correction loop that
+// re-syncs the cached buckets with the upstream truth.
+const GRANT_SYNC_INTERVAL_MS = 5 * 60 * 1000;
+let grantSyncTimer: ReturnType<typeof setInterval> | null = null;
+let grantSyncInFlight: Promise<unknown> | null = null;
+
+function startGrantSyncSchedule(): void {
+  if (grantSyncTimer) return;
+  grantSyncTimer = setInterval(() => {
+    if (grantSyncInFlight) return;
+    const pass = (async () => {
+      try {
+        const result = await refreshGrantQuotas();
+        if (result.synced > 0 || result.failed > 0) {
+          console.log(`[Scheduler] Grant sync: synced=${result.synced} failed=${result.failed} skipped=${result.skipped}`);
+        }
+      } catch (err) {
+        console.error('[Scheduler] Grant sync error:', err);
+      }
+    })();
+    grantSyncInFlight = pass.finally(() => {
+      if (grantSyncInFlight === pass) grantSyncInFlight = null;
+    });
+  }, GRANT_SYNC_INTERVAL_MS);
+  grantSyncTimer.unref?.();
+}
+
+function stopGrantSyncSchedule(): void {
+  if (grantSyncTimer) {
+    clearInterval(grantSyncTimer);
+    grantSyncTimer = null;
+  }
+}
+
 function createBalanceTask(cronExpr: string) {
   return cron.schedule(cronExpr, () => {
     if (balancePassInFlight && Date.now() - balancePassStartedAtMs < PASS_STALE_AFTER_MS) {
@@ -585,11 +620,13 @@ export async function startScheduler() {
 
   stopCheckinSchedule();
   balanceTask?.stop();
+  stopGrantSyncSchedule();
   modelRefreshTask?.stop();
   dailySummaryTask?.stop();
   logCleanupTask?.stop();
   startCheckinSchedule();
   balanceTask = createBalanceTask(activeBalanceCron);
+  startGrantSyncSchedule();
   modelRefreshTask = createModelRefreshTask(activeModelRefreshCron);
   dailySummaryTask = createDailySummaryTask(activeDailySummaryCron);
   logCleanupTask = createLogCleanupTask(activeLogCleanupCron);

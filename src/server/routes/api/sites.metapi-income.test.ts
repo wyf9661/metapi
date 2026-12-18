@@ -57,4 +57,37 @@ describe('GET /api/sites metapi peer daily income', () => {
     const rows = response.json() as Array<{ id: number; todayReward: number }>;
     expect(rows.find((row) => row.id === site.id)?.todayReward).toBe(12.5);
   });
+
+  it('lets a parsed check-in reward win over a cumulative today-income counter', async () => {
+    // Ark-style fork: today_income is cumulative/site-wide (a 2026 baseline),
+    // so the raw value (2036.82) is not this account's check-in reward. The
+    // parsed local reward (10.82) is authoritative and must not be dominated
+    // by the raw counter.
+    const day = formatLocalDate(new Date());
+    const site = await db.insert(schema.sites).values({
+      name: 'cumulative-income-site', url: 'https://cumulative.example.com', platform: 'new-api',
+    }).returning().get();
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id,
+      username: 'ark-user',
+      accessToken: 'token-ark',
+      status: 'active',
+      extraConfig: JSON.stringify({ todayIncomeSnapshot: {
+        day, baseline: 2026, latest: 2036.823192,
+      } }),
+    }).returning().get();
+    await db.insert(schema.checkinLogs).values({
+      accountId: account.id,
+      status: 'success',
+      message: '签到成功',
+      reward: '10.823192',
+      rewardDetails: JSON.stringify({ outcome: 'claimed', rawAmount: 10.823192, unit: 'credit', normalizedAmount: 10.823192, aggregatable: true }),
+      createdAt: `${day} 10:01:00`,
+    }).run();
+
+    const response = await app.inject({ method: 'GET', url: '/api/sites' });
+    expect(response.statusCode).toBe(200);
+    const rows = response.json() as Array<{ id: number; todayReward: number }>;
+    expect(rows.find((row) => row.id === site.id)?.todayReward).toBeCloseTo(10.823192, 6);
+  });
 });

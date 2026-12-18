@@ -30,6 +30,23 @@ describe('shadow candidate TTFT lookup', () => {
   // an empty bucket, scored the TTFT factor neutral (1.0), and routing picked
   // channels blind to first-byte latency — the failover then landed on a slower
   // site than the one it had just abandoned.
+  it('gates scoring on cached grants (permanent balance never joins by default)', async () => {
+    const { buildShadowCandidateInputs } = await import('./tokenRouterSelectionEngine.js');
+    const make = (balance: number, extraConfig?: string) => ({
+      channel: { id: 1, routeId: 7, sourceModel: 'm', priority: 0, weight: 10 },
+      account: { id: 2, status: 'active', username: 'u', balance, extraConfig: extraConfig ?? null },
+      site: { id: 3, status: 'active', name: 's', globalWeight: 1 },
+      token: { id: 4, name: 't', tokenValue: 'sk-test' },
+    }) as never;
+    // Grant cache present: gate reads grants only → 0 after expiry (never 14.71).
+    const grantExtra = JSON.stringify({ quotaGrant: { buckets: [], bufferMs: 0, reserveRequests: 2, allowPermanentOverflow: false } });
+    const [grantsOnly] = buildShadowCandidateInputs([make(14.71, grantExtra)], 'm', EMPTY_DOWNSTREAM_ROUTING_POLICY, Date.now());
+    expect(grantsOnly!.balance).toBe(0);
+    // No grant cache: falls back to the raw balance as before.
+    const [fallback] = buildShadowCandidateInputs([make(9.5)], 'm', EMPTY_DOWNSTREAM_ROUTING_POLICY, Date.now());
+    expect(fallback!.balance).toBe(9.5);
+  });
+
   it('reads the first-byte sample under the requested model, not the mapped one', async () => {
     const { recordPerformanceShadowSample, clearPerformanceShadowMetrics } = await import('./performanceShadow.js');
     const { buildShadowCandidateInputs } = await import('./tokenRouterSelectionEngine.js');

@@ -28,6 +28,8 @@ import { ShadowCandidateInput, rankShadowCandidates } from './routeScoringShadow
 import { getPerformanceShadowMetrics } from './performanceShadow.js';
 import { ConnectivityLookup, ConnectivitySignal, loadConnectivityLookup, resolveCandidateConnectivity, softAvoidDisconnectedCandidates } from './routeConnectivityLookup.js';
 import { siteProtocolAffinityFactor } from '../shared/siteProtocolProfile.js';
+import { resolveRouteGateBalance } from '../shared/siteQuotaGrant.js';
+import { getGrantSpendSinceSync } from './grantSpendTracker.js';
 import { RouteDecisionCandidate, RouteDecisionReasonCode } from '../../shared/tokenRouteContract.js';
 import { resolveEffectiveUnitCost } from './routeStickyPreferencePolicy.js';
 import type {
@@ -770,8 +772,16 @@ export function buildShadowCandidateInputs(
     const siteGlobalWeight = (
       Number.isFinite(candidate.site.globalWeight) && (candidate.site.globalWeight || 0) > 0
     ) ? (candidate.site.globalWeight as number) : 1;
-    const balanceRaw = candidate.account.balance;
-    const balance = typeof balanceRaw === 'number' && Number.isFinite(balanceRaw) ? balanceRaw : null;
+    // Timed grants are the routing gate on grant-configured sites: only
+    // unexpired grants count (minus request-granular spend and a reserve
+    // floor), so the permanent balance is never auto-spent. Recomputed at
+    // nowMs for both balance scoring and the "余额不足" hard exclusion.
+    const balance = resolveRouteGateBalance({
+      account: candidate.account,
+      nowMs,
+      spentSinceSync: getGrantSpendSinceSync(candidate.account.id),
+      unitCost: cost.unitCost,
+    });
     const credentialMode = getCredentialModeFromExtraConfig(candidate.account.extraConfig);
     const hasApiToken = typeof candidate.account.apiToken === 'string' && candidate.account.apiToken.trim().length > 0;
     const hasAccessToken = typeof candidate.account.accessToken === 'string' && candidate.account.accessToken.trim().length > 0;
@@ -1135,7 +1145,14 @@ export function calculateWeightedSelection(
       : medianCost;
     return -Math.log(Math.max(value, 1e-9));
   });
-  const balanceSignals = candidates.map((c) => Math.log1p(Math.max(0, c.account.balance || 0)));
+  const balanceSignals = candidates.map((c) => {
+    const value = resolveRouteGateBalance({
+      account: c.account,
+      nowMs,
+      spentSinceSync: getGrantSpendSinceSync(c.account.id),
+    }) ?? 0;
+    return Math.log1p(Math.max(0, value));
+  });
   const usageSignals = candidates.map((c) => -Math.log1p(Math.max(
     1,
     (c.channel.successCount ?? 0) + (c.channel.failCount ?? 0),

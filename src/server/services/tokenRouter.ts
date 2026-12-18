@@ -147,9 +147,11 @@ type PricingReferenceRefreshOptions = {
 
 import {
   STICKY_PREFERRED_YIELD_LOW_COVERAGE,
+  resolveEffectiveUnitCost,
   resolvePreferredBalanceCoverage,
   type PreferredChannelSelectionOptions,
 } from './routeStickyPreferencePolicy.js';
+import { recordGrantSpend } from './grantSpendTracker.js';
 import {
   clearChannelFailureState,
   clearFailureCooldown,
@@ -1235,6 +1237,17 @@ export class TokenRouter {
       channelSourceModel: selected.channel.sourceModel,
     });
     const actualModel = modelResolution.upstreamModel;
+
+    if (recordSelection) {
+      // Grant-gate accounting: charge the expected cost of this dispatched
+      // attempt against the cached grant buckets immediately, so continuous
+      // traffic cannot outrun the next upstream grant sync. Preview paths
+      // (recordSelection=false) never reach this.
+      recordGrantSpend(
+        dispatchCandidate.account.id,
+        resolveEffectiveUnitCost(dispatchCandidate, actualModel).unitCost,
+      );
+    }
 
     return {
       ...dispatchCandidate,
