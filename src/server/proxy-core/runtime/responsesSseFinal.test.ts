@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Response } from 'undici';
 
 import { collectResponsesFinalPayloadFromSse } from './responsesSseFinal.js';
+import { parseProxyUsage } from '../../services/proxyUsageParser.js';
 
 describe('collectResponsesFinalPayloadFromSse', () => {
   afterEach(() => vi.useRealTimers());
@@ -53,6 +54,25 @@ describe('collectResponsesFinalPayloadFromSse', () => {
   ])('rejects a closed stream without its explicit terminal event', async (rawText) => {
     await expect(collectResponsesFinalPayloadFromSse({ text: async () => rawText }, 'fixture-model'))
       .rejects.toThrow('stream disconnected before terminal responses event');
+  });
+
+  it('keeps cached tokens when the terminal response usage omits details but the event envelope carries them', async () => {
+    const upstream = {
+      async text() {
+        return [
+          'event: response.completed',
+          'data: {"type":"response.completed","usage":{"input_tokens":129100,"output_tokens":204,"total_tokens":129304,"input_tokens_details":{"cached_tokens":125824}},"response":{"id":"resp_cached","model":"grok-4.7","status":"completed","output":[],"usage":{"input_tokens":129100,"output_tokens":204,"total_tokens":129304}}}',
+          '',
+          'data: [DONE]',
+          '',
+        ].join('\n');
+      },
+    };
+
+    const collected = await collectResponsesFinalPayloadFromSse(upstream, 'grok-4.7');
+    const usage = (collected.payload as { usage?: { input_tokens_details?: { cached_tokens?: number } } }).usage;
+    expect(usage?.input_tokens_details?.cached_tokens).toBe(125824);
+    expect(parseProxyUsage(collected.payload).cacheReadTokens).toBe(125824);
   });
 
   it('prefers aggregated stream content when response.completed only carries an empty output array', async () => {

@@ -186,6 +186,21 @@ function materializeTerminalPayloadFromAggregate(
   };
 }
 
+function fillUsageCacheDetails(
+  usage: Record<string, unknown>,
+  aggregate: ReturnType<typeof parseProxyUsage>,
+): void {
+  const cacheRead = aggregate.cacheReadTokens || 0;
+  const cacheCreation = aggregate.cacheCreationTokens || 0;
+  if (cacheRead <= 0 && cacheCreation <= 0) return;
+  const details = isRecord(usage.input_tokens_details)
+    ? { ...usage.input_tokens_details }
+    : {};
+  if (cacheRead > 0 && details.cached_tokens == null) details.cached_tokens = cacheRead;
+  if (cacheCreation > 0 && details.cache_creation_tokens == null) details.cache_creation_tokens = cacheCreation;
+  if (Object.keys(details).length > 0) usage.input_tokens_details = details;
+}
+
 function enrichTerminalPayload(
   payload: Record<string, unknown>,
   aggregateState: ReturnType<typeof openAiResponsesTransformer.aggregator.createState>,
@@ -216,6 +231,12 @@ function enrichTerminalPayload(
 
   if (materialized && next.usage === undefined && materialized.usage !== undefined) {
     next.usage = materialized.usage;
+  }
+  if (isRecord(next.usage)) {
+    // The terminal response object may carry a detail-less usage copy while
+    // the event envelope reported cached_tokens; keep the cache split so the
+    // billed prompt is not the whole cache-inclusive input.
+    fillUsageCacheDetails(next.usage, usage);
   }
 
   return next;

@@ -170,6 +170,60 @@ describe('proxyUsageParser', () => {
     });
   });
 
+  it('keeps the prompt-includes-cache flag from the frame that supplied the prompt', () => {
+    const merged = mergeProxyUsage(
+      {
+        promptTokens: 365_239,
+        completionTokens: 2_033,
+        totalTokens: 367_272,
+        cacheReadTokens: 365_056,
+        cacheCreationTokens: 0,
+        promptTokensIncludeCache: true,
+      },
+      {
+        promptTokens: 183,
+        completionTokens: 2_033,
+        totalTokens: 2_216,
+        cacheReadTokens: 365_056,
+        cacheCreationTokens: 0,
+        promptTokensIncludeCache: false,
+      },
+    );
+
+    expect(merged.promptTokens).toBe(365_239);
+    expect(merged.cacheReadTokens).toBe(365_056);
+    expect(merged.promptTokensIncludeCache).toBe(true);
+  });
+
+  it('prefers the usage candidate that carries cache details when token counts tie', () => {
+    const usage = parseProxyUsage({
+      type: 'response.completed',
+      // Some relays put a detail-less usage copy on the event envelope and the
+      // real one (with cached_tokens) inside response.usage. Equal scores used
+      // to keep the first candidate, silently dropping the cached prefix.
+      usage: {
+        input_tokens: 129_100,
+        output_tokens: 204,
+        total_tokens: 129_304,
+      },
+      response: {
+        output: [],
+        output_text: '',
+        usage: {
+          input_tokens: 129_100,
+          output_tokens: 204,
+          total_tokens: 129_304,
+          input_tokens_details: { cached_tokens: 125_824 },
+        },
+      },
+    });
+
+    expect(usage.promptTokens).toBe(129_100);
+    expect(usage.completionTokens).toBe(204);
+    expect(usage.cacheReadTokens).toBe(125_824);
+    expect(usage.promptTokensIncludeCache).toBe(true);
+  });
+
   it('does not treat null placeholders as explicit upstream usage', () => {
     expect(hasProxyUsagePayload({
       usage: {

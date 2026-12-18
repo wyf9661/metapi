@@ -450,7 +450,58 @@ describe('modelPricingService', () => {
         { promptTokens: 100, completionTokens: 20, totalTokens: 120, cacheReadTokens: 5 },
         { default: 1 },
       );
-      expect(cost).toBeCloseTo(0.000125, 8);
+      expect(cost).toBeCloseTo(0.00012, 8);
+    });
+
+    it('does not double-charge cache reads in a tiered expression (iGrok peak tier)', () => {
+      const model: PricingModel = {
+        modelName: 'deepseek-v4.1-flash',
+        quotaType: 0,
+        modelRatio: 37.5,
+        completionRatio: 1,
+        cacheRatio: 1,
+        modelPrice: null,
+        enableGroups: ['default'],
+        billingMode: 'tiered_expr',
+        billingExpr: 'tier("peak", p * 2 + c * 8 + cr * 0.1)',
+      };
+      const usage = {
+        promptTokens: 365_239,
+        completionTokens: 2_033,
+        totalTokens: 367_272,
+        cacheReadTokens: 365_056,
+        promptTokensIncludeCache: true,
+      };
+      // Upstream: (183*2 + 2033*8 + 365056*0.1) * 0.95 / 1e6 = 0.0504788.
+      const cost = calculateModelUsageCost(model, usage, { default: 0.95 });
+      expect(cost).toBeCloseTo(0.050479, 6);
+      const details = calculateModelUsageBreakdown(model, usage, { default: 0.95 });
+      expect(details?.usage.billablePromptTokens).toBe(183);
+      expect(details?.breakdown.totalCost).toBeCloseTo(0.050479, 6);
+    });
+
+    it('counts an exclusive prompt plus cache in len, and bills p without cache', () => {
+      const model: PricingModel = {
+        modelName: 'deepseek-v4.1-flash',
+        quotaType: 0,
+        modelRatio: 37.5,
+        completionRatio: 1,
+        cacheRatio: 1,
+        modelPrice: null,
+        enableGroups: ['default'],
+        billingMode: 'tiered_expr',
+        billingExpr: 'len <= 200000 ? tier("base", p * 2 + c * 8 + cr * 0.1) : tier("peak", p * 2 + c * 8 + cr * 0.1)',
+      };
+      const usage = {
+        promptTokens: 183,
+        completionTokens: 2_033,
+        totalTokens: 367_272,
+        cacheReadTokens: 365_056,
+        promptTokensIncludeCache: false,
+      };
+      const details = calculateModelUsageBreakdown(model, usage, { default: 1 });
+      expect(details?.usage.billablePromptTokens).toBe(183);
+      expect(details?.breakdown.totalCost).toBeCloseTo(0.053136, 6);
     });
 
     it('supports cache and multimodal variables from the NewAPI expression contract', () => {

@@ -792,7 +792,7 @@ export function calculateModelUsageBreakdown(
   // million tokens (expr output ÷ 1e6 × groupRatio), and totalCost is the
   // exact settlement amount, mirroring NewAPI ComputeTieredQuota.
   if (model.billingMode === 'tiered_expr' && model.billingExpr) {
-    const params = buildTieredParams(usage);
+    const params = buildTieredParams(normalizedUsage);
     const { cost } = evaluateTieredExpr(model.billingExpr, params);
     const perMillionFactor = multiplier / 1_000_000;
     const totalTokens = Math.max(1, normalizedUsage.promptTokens + normalizedUsage.completionTokens);
@@ -901,15 +901,23 @@ function buildTieredParams(usage: {
   promptTokens: number;
   completionTokens: number;
   totalTokens: number;
-  cacheReadTokens?: number;
-  cacheCreationTokens?: number;
+  cacheReadTokens: number;
+  cacheCreationTokens: number;
+  billablePromptTokens: number;
+  promptTokensIncludeCache: boolean | null;
 }): TieredBillingParams {
+  // NewAPI's `p` is the uncached prompt: the usage's prompt count includes
+  // cache reads on OpenAI-shaped usage, so charging `p` plus `cr` again
+  // double-bills the cached prefix (and `len` still needs the full input).
+  const totalInputTokens = usage.promptTokensIncludeCache === false
+    ? usage.promptTokens + usage.cacheReadTokens + usage.cacheCreationTokens
+    : usage.promptTokens;
   return {
-    p: usage.promptTokens,
+    p: usage.billablePromptTokens,
     c: usage.completionTokens,
-    len: usage.promptTokens + (usage.completionTokens ?? 0),
-    cr: usage.cacheReadTokens ?? 0,
-    cc: usage.cacheCreationTokens ?? 0,
+    len: totalInputTokens + usage.completionTokens,
+    cr: usage.cacheReadTokens,
+    cc: usage.cacheCreationTokens,
     cc1h: 0,
     cc12h: 0,
     img: 0,
@@ -936,7 +944,8 @@ export function calculateModelUsageCost(
 ): number {
   // NewAPI tiered_expr billing: evaluate the expression instead of using modelRatio × multiplier
   if (model.billingMode === 'tiered_expr' && model.billingExpr) {
-    const params = buildTieredParams(usage);
+    const normalized = normalizeUsageBreakdownInput(usage);
+    const params = buildTieredParams(normalized);
     const { cost } = evaluateTieredExpr(model.billingExpr, params);
     const multiplier = resolveGroupMultiplier(model, groupRatio, tokenGroup);
     // formula: $ = cost × GroupRatio / 1_000_000

@@ -384,9 +384,17 @@ export function parseProxyUsage(payload: unknown): ParsedProxyUsage {
     const score = parsed.totalTokens > 0
       ? (parsed.totalTokens * 10_000 + parsed.promptTokens + parsed.completionTokens)
       : (parsed.promptTokens + parsed.completionTokens);
-    if (score > bestScore) {
+    // A relay may put a detail-less usage copy on the event envelope and the
+    // real one (with cached_tokens) inside response.usage. Both have the same
+    // token counts; without a tie-break the first candidate wins and the
+    // cached prefix is silently lost, billing the whole prompt at input price.
+    const detailScore = (parsed.cacheReadTokens > 0 ? 1_000_000 : 0)
+      + (parsed.cacheCreationTokens > 0 ? 1_000_000 : 0)
+      + (parsed.reasoningTokens > 0 ? 1 : 0);
+    const ranked = score + detailScore;
+    if (ranked > bestScore) {
       best = parsed;
-      bestScore = score;
+      bestScore = ranked;
     }
   }
 
@@ -446,7 +454,11 @@ export function mergeProxyUsage(base: ParsedProxyUsage, incoming: ParsedProxyUsa
   const totalTokens = Math.max(base.totalTokens, incoming.totalTokens, promptTokens + completionTokens);
   const cacheReadTokens = Math.max(baseCacheReadTokens, incomingCacheReadTokens);
   const cacheCreationTokens = Math.max(baseCacheCreationTokens, incomingCacheCreationTokens);
-  const promptTokensIncludeCache = incoming.promptTokensIncludeCache ?? base.promptTokensIncludeCache;
+  // The flag describes the prompt reading it came with. A smaller delta frame
+  // that reports an exclusive prompt must not flip a larger inclusive prompt
+  // to false — that made the whole prompt billable on top of the cache line.
+  const promptSource = base.promptTokens >= incoming.promptTokens ? base : incoming;
+  const promptTokensIncludeCache = promptSource.promptTokensIncludeCache ?? null;
   // A stream can report the reasoning split early and a larger terminal usage
   // later without repeating it: keep the earlier split instead of zeroing it.
   const reasoningTokens = Math.max(
