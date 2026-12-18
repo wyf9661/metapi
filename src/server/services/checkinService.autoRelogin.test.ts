@@ -8,6 +8,8 @@ const adapterMock = {
 const notifyMock = vi.fn();
 const reportTokenExpiredMock = vi.fn();
 const refreshBalanceMock = vi.fn();
+const runCustomCheckinMock = vi.fn();
+const persistCustomMock = vi.fn();
 const decryptPasswordMock = vi.fn();
 
 const selectAllMock = vi.fn();
@@ -74,6 +76,14 @@ vi.mock('./balanceService.js', () => ({
   refreshBalance: (...args: unknown[]) => refreshBalanceMock(...args),
 }));
 
+vi.mock('./customAccountCheckinService.js', () => ({
+  runCustomAccountCheckin: (...args: unknown[]) => runCustomCheckinMock(...args),
+}));
+
+vi.mock('./customCheckinPersistenceService.js', () => ({
+  persistCustomCheckinOutcome: (...args: unknown[]) => persistCustomMock(...args),
+}));
+
 vi.mock('./accountCredentialService.js', () => ({
   decryptAccountPassword: (...args: unknown[]) => decryptPasswordMock(...args),
 }));
@@ -86,6 +96,8 @@ describe('checkinService auto relogin', () => {
     reportTokenExpiredMock.mockReset();
     refreshBalanceMock.mockReset();
     decryptPasswordMock.mockReset();
+    runCustomCheckinMock.mockReset();
+    persistCustomMock.mockReset();
     selectAllMock.mockReset();
     insertValuesMock.mockReset();
     updateSetMock.mockReset();
@@ -206,6 +218,66 @@ describe('checkinService auto relogin', () => {
     expect(result.success).toBe(true);
     const firstInsertPayload = insertValuesMock.mock.calls[0]?.[0] as Record<string, unknown>;
     expect(firstInsertPayload?.status).toBe('success');
+    expect(JSON.parse(String(firstInsertPayload?.rewardDetails))).toMatchObject({ outcome: 'claimed', normalizedAmount: 0, aggregatable: false });
+  });
+
+
+  it('skips silently for a Sub2API site without a custom check-in config', async () => {
+    selectAllMock.mockReturnValue([
+      {
+        accounts: { id: 43, username: 'plain-sub2api', accessToken: 'session-token', status: 'active', extraConfig: null },
+        sites: {
+          id: 43,
+          name: 'plain-sub2api-site',
+          url: 'https://plain.example.com',
+          platform: 'sub2api',
+          status: 'active',
+          checkinConfig: null,
+        },
+      },
+    ]);
+
+    const { checkinAccount } = await import('./checkinService.js');
+    const outcome = await checkinAccount(43) as any;
+
+    expect(outcome.status).toBe('skipped');
+    expect(outcome.reason).toBe('unsupported');
+    expect(adapterMock.checkin).not.toHaveBeenCalled();
+    expect(insertValuesMock).not.toHaveBeenCalled();
+    expect(refreshBalanceMock).not.toHaveBeenCalled();
+  });
+
+  it('refreshes the balance after a custom check-in so the site balance column matches native sites', async () => {
+    selectAllMock.mockReturnValue([
+      {
+        accounts: { id: 42, username: 'custom-user', accessToken: 'session-token', status: 'active', extraConfig: null },
+        sites: {
+          id: 42,
+          name: 'custom-site',
+          url: 'https://custom.example.com',
+          platform: 'sub2api',
+          status: 'active',
+          checkinConfig: JSON.stringify({
+            version: 1,
+            mode: 'custom',
+            statusRequest: { method: 'GET', path: '/api/checkin/status' },
+            claimRequest: { method: 'POST', path: '/api/checkin' },
+            response: { envelope: 'code-data', claimSuccess: { path: 'amount', op: 'gte', value: 0 } },
+            timeZone: 'Asia/Shanghai',
+            reward: { unit: 'credit', multiplier: null },
+          }),
+        },
+      },
+    ]);
+    runCustomCheckinMock.mockResolvedValue({ success: true, outcome: 'claimed', message: 'ok', reward: '1' });
+    persistCustomMock.mockResolvedValue({ success: true, status: 'success', message: 'ok' });
+    refreshBalanceMock.mockResolvedValue({ balance: 11, used: 0, quota: 11 });
+
+    const { checkinAccount } = await import('./checkinService.js');
+    await checkinAccount(42);
+
+    expect(runCustomCheckinMock).toHaveBeenCalledTimes(1);
+    expect(refreshBalanceMock).toHaveBeenCalledWith(42);
   });
 
   it('infers reward from balance delta when checkin reward text is empty', async () => {
@@ -236,6 +308,7 @@ describe('checkinService auto relogin', () => {
 
     const firstInsertPayload = insertValuesMock.mock.calls[0]?.[0] as Record<string, unknown>;
     expect(Number(firstInsertPayload?.reward)).toBeCloseTo(2.5, 6);
+    expect(JSON.parse(String(firstInsertPayload?.rewardDetails))).toMatchObject({ normalizedAmount: 2.5, aggregatable: true });
   });
 
   it('does not send a per-account failure alert — the run summary owns messaging', async () => {
@@ -455,7 +528,7 @@ describe('checkinService auto relogin', () => {
     expect(firstInsertPayload?.status).toBe('skipped');
   });
 
-  it('treats sub2api checkin unsupported message as skipped', async () => {
+  it('skips sub2api check-in without a custom config before calling the native adapter', async () => {
     selectAllMock.mockReturnValue([
       {
         accounts: {
@@ -474,18 +547,13 @@ describe('checkinService auto relogin', () => {
       },
     ]);
 
-    adapterMock.checkin.mockResolvedValue({
-      success: false,
-      message: 'Check-in is not supported by Sub2API',
-    });
-
     const { checkinAccount } = await import('./checkinService.js');
-    const result = await checkinAccount(15);
+    const result = await checkinAccount(15) as any;
 
-    expect(result.success).toBe(true);
     expect(result.status).toBe('skipped');
-    const firstInsertPayload = insertValuesMock.mock.calls[0]?.[0] as Record<string, unknown>;
-    expect(firstInsertPayload?.status).toBe('skipped');
+    expect(result.reason).toBe('unsupported');
+    expect(adapterMock.checkin).not.toHaveBeenCalled();
+    expect(insertValuesMock).not.toHaveBeenCalled();
     expect(refreshBalanceMock).not.toHaveBeenCalled();
     expect(notifyMock).not.toHaveBeenCalled();
   });

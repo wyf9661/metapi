@@ -167,7 +167,7 @@ function createCheckinTask(cronExpr: string) {
     const pass = (async () => {
       console.log(`[Scheduler] Running check-in at ${new Date().toISOString()}`);
       try {
-        const results = await checkinAll({ scheduleMode: 'cron' });
+        const results = await checkinAll({ scheduleMode: 'cron', source: 'scheduled' });
         const notification = await notifyCheckinSummary(results as any);
         console.log(
           `[Scheduler] Check-in complete: ${notification.summary.success} success, ${notification.summary.skipped} skipped, ${notification.summary.failed} failed`,
@@ -273,10 +273,7 @@ async function executeIntervalCheckinPass(now = new Date()) {
   const dueAccountIds = selectDueIntervalCheckinAccountIds(
     rows
       .filter((row: any) => row.accounts?.checkinEnabled === true && row.sites?.status !== 'disabled')
-      .map((row: any) => ({
-        id: row.accounts.id,
-        lastCheckinAt: row.accounts.lastCheckinAt,
-      })),
+      .map((row: any) => ({ id: row.accounts.id, lastCheckinAt: row.accounts.lastCheckinAt })),
     config.checkinIntervalHours,
     now,
   );
@@ -287,6 +284,7 @@ async function executeIntervalCheckinPass(now = new Date()) {
     const results = await checkinAll({
       accountIds: dueAccountIds,
       scheduleMode: 'interval',
+      source: 'scheduled',
     });
     const nowMs = now.getTime();
     for (const item of results) {

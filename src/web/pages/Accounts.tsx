@@ -111,6 +111,9 @@ function createTokenForm(credentialMode: 'session' | 'apikey' = 'session') {
     tokenExpiresAt: '',
     credentialMode,
     skipModelFetch: false,
+    checkinEnabled: false,
+    checkinStatusPath: '',
+    checkinClaimPath: '',
   };
 }
 
@@ -281,6 +284,44 @@ export default function Accounts({ siteId: filterSiteId }: AccountsProps = {}) {
   );
   const isSub2ApiSelected =
     (selectedTokenSite?.platform || '').toLowerCase() === 'sub2api';
+  // Site check-in config is site-level, so the connection form prefills it and
+  // only writes it back when the paths actually change.
+  const selectedSiteCheckin = useMemo(() => {
+    const raw = selectedTokenSite?.checkinConfig;
+    if (!raw) return null;
+    let parsed: unknown = raw;
+    if (typeof raw === 'string') {
+      try { parsed = JSON.parse(raw); } catch { return null; }
+    }
+    const config = parsed as { mode?: string; statusRequest?: { path?: string } | null; claimRequest?: { path?: string } };
+    if (!config || config.mode !== 'custom') return null;
+    return {
+      statusPath: config.statusRequest?.path || '',
+      claimPath: config.claimRequest?.path || '',
+    };
+  }, [selectedTokenSite]);
+  useEffect(() => {
+    if (!isSub2ApiSelected) return;
+    setTokenForm((current) => {
+      if (selectedSiteCheckin) {
+        if (
+          current.checkinEnabled &&
+          current.checkinStatusPath === selectedSiteCheckin.statusPath &&
+          current.checkinClaimPath === selectedSiteCheckin.claimPath
+        ) {
+          return current;
+        }
+        return {
+          ...current,
+          checkinEnabled: true,
+          checkinStatusPath: selectedSiteCheckin.statusPath,
+          checkinClaimPath: selectedSiteCheckin.claimPath,
+        };
+      }
+      if (!current.checkinEnabled && !current.checkinStatusPath && !current.checkinClaimPath) return current;
+      return { ...current, checkinEnabled: false, checkinStatusPath: '', checkinClaimPath: '' };
+    });
+  }, [isSub2ApiSelected, selectedSiteCheckin]);
   // 只有 new-api / one-api 系在验证/拉模型时需要 New-Api-User 用户 ID；
   // sub2api 等 JWT 鉴权平台填了也不生效，输入框按平台隐藏。
   const platformRequiresUserId = (platform?: string) => {
@@ -529,6 +570,14 @@ export default function Accounts({ siteId: filterSiteId }: AccountsProps = {}) {
       toast.error(tr('请先验证 Token 成功后再添加账号'));
       return;
     }
+    if (isSub2ApiSelected && tokenForm.checkinEnabled) {
+      const statusPath = tokenForm.checkinStatusPath.trim();
+      const claimPath = tokenForm.checkinClaimPath.trim();
+      if (!statusPath.startsWith('/') || !claimPath.startsWith('/')) {
+        toast.error(tr('请填写以 / 开头的签到状态接口与领取接口，或取消勾选启用签到'));
+        return;
+      }
+    }
     const credentialMode = activeSegment === 'apikey' ? 'apikey' : 'session';
     const initializationPreset = createIntentPreset;
     setSaving(true);
@@ -551,6 +600,9 @@ export default function Accounts({ siteId: filterSiteId }: AccountsProps = {}) {
             : undefined,
         credentialMode,
         skipModelFetch: tokenForm.skipModelFetch,
+        ...(isSub2ApiSelected
+          ? { checkinEnabled: tokenForm.checkinEnabled || Boolean(selectedSiteCheckin) }
+          : {}),
       });
       if (result?.batch) {
         closeAddPanel();
@@ -590,6 +642,24 @@ export default function Accounts({ siteId: filterSiteId }: AccountsProps = {}) {
         } catch (seedErr) {
           const seedErrMessage = seedErr instanceof Error ? seedErr.message : String(seedErr);
           toast.error(seedErrMessage || tr('连接已添加，但推荐模型补录失败'));
+        }
+      }
+      const checkinChanged =
+        tokenForm.checkinEnabled &&
+        (!selectedSiteCheckin ||
+          tokenForm.checkinStatusPath !== selectedSiteCheckin.statusPath ||
+          tokenForm.checkinClaimPath !== selectedSiteCheckin.claimPath);
+      if (checkinChanged && createdAccountId > 0 && isSub2ApiSelected) {
+        try {
+          const detection = await api.detectSiteCheckin(tokenForm.siteId, {
+            accountId: createdAccountId,
+            statusPath: tokenForm.checkinStatusPath.trim(),
+            claimPath: tokenForm.checkinClaimPath.trim(),
+          });
+          await api.updateSite(tokenForm.siteId, { checkinConfig: detection.config });
+          toast.success(`签到已启用（识别为 ${detection.presetName}）`);
+        } catch {
+          toast.error(tr('连接已添加，但未能识别签到接口；请检查两条路径是否正确'));
         }
       }
       closeAddPanel();
@@ -1684,6 +1754,64 @@ export default function Accounts({ siteId: filterSiteId }: AccountsProps = {}) {
                         resize: 'none' as const,
                       }}
                     />
+                    {activeSegment === 'session' && isSub2ApiSelected && (
+                      <div
+                        style={{
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 8,
+                          padding: 10,
+                          borderRadius: 8,
+                          border: '1px solid var(--color-border)',
+                          background: 'var(--color-bg-inset)',
+                        }}
+                      >
+                        <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
+                          <input
+                            type="checkbox"
+                            checked={tokenForm.checkinEnabled}
+                            onChange={(e) =>
+                              setTokenForm((f) => ({
+                                ...f,
+                                checkinEnabled: e.target.checked,
+                              }))
+                            }
+                          />
+                          {tr('启用签到（可选，该站点所有连接共用）')}
+                        </label>
+                        {selectedSiteCheckin && (
+                          <div style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>
+                            {tr('该站点已启用签到，新连接默认参与；取消勾选只影响这个连接')}
+                          </div>
+                        )}
+                        {tokenForm.checkinEnabled && (
+                          <>
+                            <input
+                              placeholder={tr('签到状态接口，如 /api/checkin/status')}
+                              value={tokenForm.checkinStatusPath}
+                              onChange={(e) =>
+                                setTokenForm((f) => ({
+                                  ...f,
+                                  checkinStatusPath: e.target.value.trim(),
+                                }))
+                              }
+                              style={{ ...inputStyle, fontFamily: 'var(--font-mono)' }}
+                            />
+                            <input
+                              placeholder={tr('签到领取接口，如 /api/checkin')}
+                              value={tokenForm.checkinClaimPath}
+                              onChange={(e) =>
+                                setTokenForm((f) => ({
+                                  ...f,
+                                  checkinClaimPath: e.target.value.trim(),
+                                }))
+                              }
+                              style={{ ...inputStyle, fontFamily: 'var(--font-mono)' }}
+                            />
+                          </>
+                        )}
+                      </div>
+                    )}
                     {platformRequiresUserId(selectedTokenSite?.platform) && (
                       <div
                         style={{
@@ -2685,7 +2813,12 @@ export default function Accounts({ siteId: filterSiteId }: AccountsProps = {}) {
                               {(() => {
                                 // sub2api 账号：显示订阅用量（套餐/已用/总额度/剩余）
                                 const sub2ApiUsage = parseSub2ApiAccountUsage(a);
-                                const sub2ApiLabel = formatSub2ApiUsageInline(sub2ApiUsage);
+                                // Only an active subscription turns the cell into a
+                                // plan/used summary; otherwise show the real balance,
+                                // which is what a Sub2API wallet actually holds.
+                                const sub2ApiLabel = sub2ApiUsage && sub2ApiUsage.activeCount > 0
+                                  ? formatSub2ApiUsageInline(sub2ApiUsage)
+                                  : null;
                                 if (sub2ApiLabel) {
                                   return (
                                     <span
