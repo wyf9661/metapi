@@ -5,7 +5,9 @@
  * context window the provider reports. The expression family follows the
  * runtime error-learning approach proven for context window discovery:
  * vLLM (`max_model_len`), OpenAI/OpenRouter ("maximum context length is N"),
- * Gemini ("supports only up to N"), LM Studio, plus common CN relay wordings.
+ * Gemini ("supports only up to N"), LM Studio, Sub2API account-pool plan
+ * limits ("This request is N tokens; the limit for your plan is M"), plus
+ * common CN relay wordings.
  *
  * Deliberately conservative: extraction only accepts plausible window sizes
  * (1024..10,000,000) and prefers provider-anchored numbers over loose ones.
@@ -29,6 +31,9 @@ const STRONG_OVERFLOW_SIGNALS: RegExp[] = [
   /too\s+many\s+tokens/i,
   /token\s+limit\s+(?:exceeded|reached)/i,
   /exceed(?:s|ed)?\s+(?:the\s+)?(?:model'?s\s+)?(?:maximum\s+)?(?:context|token)/i,
+  // Sub2API account pools: "This request is 235,996 tokens; the limit for your plan is 200,000."
+  /this\s+request\s+is\s+[\d,]+\s+tokens?/i,
+  /the\s+limit\s+for\s+your\s+plan/i,
   /上下文[^。]{0,16}(?:超长|过长|超出|超过)/,
   /(?:超出|超过)[^。]{0,16}(?:上下文|最大.{0,4}长度|长度限制)/,
 ];
@@ -58,6 +63,8 @@ const WINDOW_EXTRACTION_PATTERNS: RegExp[] = [
   /maximum\s+context\s+length\s*(?:is\s*)?[:=(]?\s*(\d{4,})/i,
   // context length is 32768 / context window: 200000 / context size of N
   /context\s*(?:length|window|size)\s*(?:is|of|:)?\s*(\d{4,})/i,
+  // Sub2API account pools: "the limit for your plan is 200,000" (comma-grouped)
+  /the\s+limit\s+for\s+your\s+plan\s+is\s*:?\s*\$?([\d,]+)/i,
   // generic "limit/max ... 131072" (after the anchored forms above)
   /(?:max(?:imum)?|limit)\s*(?:context\s*)?(?:length|size|window)?\s*(?:is|of|:)?\s*(\d{4,})/i,
   // Gemini: "the model only supports up to 32768"
@@ -87,7 +94,9 @@ export function parseContextWindowFromErrorText(errorText: string | null | undef
   for (const pattern of WINDOW_EXTRACTION_PATTERNS) {
     const match = pattern.exec(text);
     if (!match) continue;
-    const value = Number.parseInt(match[1] ?? '', 10);
+    // Comma-grouped captures ("200,000") are only produced by the anchored
+    // plan-limit pattern; stripping is a no-op for every \d{4,} capture.
+    const value = Number.parseInt(String(match[1] ?? '').replace(/,/g, ''), 10);
     if (isPlausibleWindow(value)) {
       return value;
     }

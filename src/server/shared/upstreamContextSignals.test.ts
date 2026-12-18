@@ -80,4 +80,53 @@ describe('upstreamContextSignals', () => {
       expect(detectContextOverflow(429, 'rate limit exceeded')).toEqual({ overflow: false, limit: null });
     });
   });
+
+  describe('plan-limit relay wordings', () => {
+    const planLimit = 'This request is 235,996 tokens; the limit for your plan is 200,000.';
+
+    it('classifies the plan-limit rejection as context overflow on 400', () => {
+      expect(isContextOverflowError(400, planLimit)).toBe(true);
+    });
+
+    it('classifies it behind a relay account-pool prefix', () => {
+      expect(isContextOverflowError(
+        400,
+        'pool.dev 账号池: This request is 275,670 tokens; the limit for your plan is 200,000.',
+      )).toBe(true);
+    });
+
+    it('classifies it inside a JSON error envelope', () => {
+      expect(isContextOverflowError(
+        400,
+        JSON.stringify({ success: false, message: planLimit }),
+      )).toBe(true);
+    });
+
+    it('does not classify the same wording on unrelated statuses', () => {
+      expect(isContextOverflowError(500, planLimit)).toBe(false);
+      expect(isContextOverflowError(200, planLimit)).toBe(false);
+    });
+
+    it('extracts the comma-grouped plan limit, not the request size', () => {
+      expect(parseContextWindowFromErrorText(planLimit)).toBe(200000);
+    });
+
+    it('extracts the limit behind an account-pool prefix', () => {
+      expect(parseContextWindowFromErrorText(
+        'pool.dev 账号池: This request is 275,670 tokens; the limit for your plan is 200,000.',
+      )).toBe(200000);
+    });
+
+    it('does not extract the request size when no limit is stated', () => {
+      expect(parseContextWindowFromErrorText('This request is 235,996 tokens.')).toBeNull();
+    });
+
+    it('rejects an implausible plan limit', () => {
+      expect(parseContextWindowFromErrorText('the limit for your plan is 999')).toBeNull();
+    });
+
+    it('combines classification and extraction for the family', () => {
+      expect(detectContextOverflow(400, planLimit)).toEqual({ overflow: true, limit: 200000 });
+    });
+  });
 });
