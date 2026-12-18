@@ -2813,7 +2813,12 @@ export default function Accounts({ siteId: filterSiteId }: AccountsProps = {}) {
                               {(() => {
                                 // sub2api 账号：显示订阅用量（套餐/已用/总额度/剩余）
                                 const sub2ApiUsage = parseSub2ApiAccountUsage(a);
-                                const sub2ApiLabel = formatSub2ApiUsageInline(sub2ApiUsage);
+                                // Only an active subscription turns the cell into a
+                                // plan/used summary; otherwise show the real balance,
+                                // which is what a Sub2API wallet actually holds.
+                                const sub2ApiLabel = sub2ApiUsage && sub2ApiUsage.activeCount > 0
+                                  ? formatSub2ApiUsageInline(sub2ApiUsage)
+                                  : null;
                                 if (sub2ApiLabel) {
                                   return (
                                     <span

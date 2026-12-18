@@ -134,7 +134,21 @@ export async function executeCustomCheckin(input: {
       return result('already_done', '今日已完成签到');
     }
     validateBusiness(claim, config);
-    if (!matchesCheckinRule(claim.data, config.response.claimSuccess)) return result('failed', '领取响应未满足业务成功条件，请检查响应映射');
+    if (!matchesCheckinRule(claim.data, config.response.claimSuccess)) {
+      // Some sites answer the claim with a plain acknowledgement and no reward
+      // field. Confirm through the status endpoint instead of calling a claim
+      // that already happened a failure.
+      if (config.statusRequest) {
+        try {
+          const after = await call(config.statusRequest);
+          validateBusiness(after, config);
+          if (config.response.checkedIn && matchesCheckinRule(after.data, config.response.checkedIn)) {
+            return { ...result('already_done', '领取已生效（已通过状态接口确认）'), ...metadata(after, config) };
+          }
+        } catch { /* fall through to an explicit uncertain outcome */ }
+      }
+      return { ...result('claim_uncertain', '领取响应无法确认是否成功；不会自动重试，请先读取本站签到状态'), claimUncertain: true };
+    }
     const reward = config.response.rewardPath ? getCheckinField(claim.data, config.response.rewardPath) : undefined;
     const rawReward = typeof reward === 'number' && Number.isFinite(reward) && reward >= 0 ? reward : undefined;
     const normalized = rawReward !== undefined && config.reward.multiplier !== null ? rawReward * config.reward.multiplier : 0;

@@ -36,6 +36,30 @@ describe('custom check-in execution', () => {
     expect(headers.get('x-user-id')).toBeNull();
     expect(fetchMock.mock.calls[1][1].redirect).toBe('manual');
   });
+  it('confirms a claim through the status endpoint when the response has no reward field', async () => {
+    const config = createCheckinPreset('custom');
+    // status: not yet checked in; claim: plain acknowledgement without amount;
+    // status re-read: checked in.
+    fetchMock
+      .mockResolvedValueOnce(envelope({ checked_in: false, can_checkin: true }))
+      .mockResolvedValueOnce(envelope({ ok: true }))
+      .mockResolvedValueOnce(envelope({ checked_in: true, can_checkin: false }));
+    const result = await executeCustomCheckin({ site, account, config });
+    expect(result).toMatchObject({ outcome: 'already_done', success: true });
+    expect(result.claimUncertain).toBeUndefined();
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('reports an uncertain claim instead of a plain failure when the status cannot confirm it', async () => {
+    const config = createCheckinPreset('custom');
+    fetchMock
+      .mockResolvedValueOnce(envelope({ checked_in: false, can_checkin: true }))
+      .mockResolvedValueOnce(envelope({ ok: true }))
+      .mockResolvedValueOnce(envelope({ checked_in: false, can_checkin: true }));
+    const result = await executeCustomCheckin({ site, account, config });
+    expect(result).toMatchObject({ outcome: 'claim_uncertain', claimUncertain: true });
+  });
+
   it('returns already_done without a second claim or a reward', async () => {
     fetchMock.mockResolvedValueOnce(envelope({ claimed_today: true, amount: 99 }));
     expect(await executeCustomCheckin({ site, account, config: createCheckinPreset('panel') })).toMatchObject({ outcome: 'already_done', reward: '0' });
