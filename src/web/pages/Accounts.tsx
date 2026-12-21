@@ -50,7 +50,8 @@ import {
   readFocusAccountIntent,
 } from './helpers/navigationFocus.js';
 import { TokensPanel } from './tokens/TokensPanel.js';
-import { tr } from '../i18n.js';
+import { getRuntimeLanguage, tr } from '../i18n.js';
+import { formatDateTimeMinuteLocal } from './helpers/checkinLogTime.js';
 import {
   buildCustomDragReorderUpdates,
   sortItemsForDisplay,
@@ -96,6 +97,91 @@ const ACCOUNT_SEGMENTS: Array<{
 ];
 
 const SITE_SELECT_SEARCH_PLACEHOLDER = tr('筛选站点（名称 / 平台 / URL）');
+
+type TemporaryQuotaDisplay = {
+  text: string;
+  title?: string;
+  tone: 'active' | 'pending' | 'inactive';
+};
+
+function quotaUnit(zh: string, en: string): string {
+  return getRuntimeLanguage() === 'zh' ? zh : en;
+}
+
+function formatGrantDuration(expiresAt: number): string {
+  const remainingMs = expiresAt - Date.now();
+  if (remainingMs <= 0) return tr('已到期');
+  const totalMinutes = Math.max(1, Math.ceil(remainingMs / 60_000));
+  if (totalMinutes < 60) return `${totalMinutes}${quotaUnit('分钟', ' min')}`;
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  if (hours < 24) {
+    return minutes > 0
+      ? `${hours}${quotaUnit('小时', ' h')}${minutes}${quotaUnit('分钟', ' min')}`
+      : `${hours}${quotaUnit('小时', ' h')}`;
+  }
+  const days = Math.floor(hours / 24);
+  const remainingHours = hours % 24;
+  return remainingHours > 0
+    ? `${days}${quotaUnit('天', ' d')}${remainingHours}${quotaUnit('小时', ' h')}`
+    : `${days}${quotaUnit('天', ' d')}`;
+}
+
+function formatQuotaAmount(value: number): string {
+  const rounded = (Math.round(Math.max(0, value) * 1_000_000) / 1_000_000).toFixed(6);
+  const [integer, fraction = ''] = rounded.split('.');
+  return `${integer}.${fraction.replace(/0+$/, '').padEnd(2, '0')}`;
+}
+
+function resolveTemporaryQuotaDisplay(account: any): TemporaryQuotaDisplay | null {
+  if (account?.credentialMode === 'apikey' || account?.capabilities?.proxyOnly === true) return null;
+
+  const site = account?.site;
+  const hasConfigField = !!site && Object.prototype.hasOwnProperty.call(site, 'quotaGrantConfig');
+  const rawConfig = site?.quotaGrantConfig;
+
+  if (site?.quotaGrantConfigError) {
+    return { text: tr('临时额度配置无效'), tone: 'inactive' };
+  }
+  if (hasConfigField && (rawConfig == null || rawConfig === '')) return null;
+  if (!hasConfigField && typeof account?.grantRemaining !== 'number') return null;
+
+  if (rawConfig) {
+    try {
+      const config = typeof rawConfig === 'string' ? JSON.parse(rawConfig) : rawConfig;
+      if (config?.enabled !== true) {
+        return { text: tr('临时额度配置无效'), tone: 'inactive' };
+      }
+    } catch {
+      return { text: tr('临时额度配置无效'), tone: 'inactive' };
+    }
+  }
+
+  const remaining = typeof account?.grantRemaining === 'number' && Number.isFinite(account.grantRemaining)
+    ? account.grantRemaining
+    : null;
+  if (remaining == null) {
+    return { text: tr('临时额度待同步'), tone: 'pending' };
+  }
+
+  const amount = formatQuotaAmount(remaining);
+  const expiresAt = typeof account?.grantExpiresAt === 'number' && Number.isFinite(account.grantExpiresAt)
+    ? account.grantExpiresAt
+    : null;
+  if (remaining > 0 && expiresAt != null && expiresAt > Date.now()) {
+    return {
+      text: `${tr('临时额度')} $${amount} · ${tr('最近到期')} ${formatGrantDuration(expiresAt)}`,
+      title: `${tr('最近到期')}：${formatDateTimeMinuteLocal(String(expiresAt))}`,
+      tone: 'active',
+    };
+  }
+
+  const status = remaining > 0 ? tr('额度状态未知') : tr('无有效临时额度');
+  return {
+    text: `${tr('临时额度')} $${amount} · ${status}`,
+    tone: 'inactive',
+  };
+}
 
 function createLoginForm() {
   return { siteId: 0, username: '', password: '' };
@@ -2532,25 +2618,45 @@ export default function Accounts({ siteId: filterSiteId }: AccountsProps = {}) {
                             <div
                               style={{
                                 display: 'flex',
-                                flexWrap: 'nowrap',
-                                alignItems: 'baseline',
-                                gap: 4,
-                                justifyContent: 'flex-end',
+                                flexDirection: 'column',
+                                alignItems: 'flex-end',
+                                gap: 2,
                               }}
                             >
-                              <span style={{ fontWeight: 600, color: 'var(--color-text-primary)' }}>
-                                ${(a.balance || 0).toFixed(2)}
-                              </span>
-                              {(a.todayReward || 0) > 0 && (
-                                <span className="site-balance-reward">
-                                  +{(a.todayReward || 0).toFixed(2)}
+                              <div
+                                style={{
+                                  display: 'flex',
+                                  flexWrap: 'nowrap',
+                                  alignItems: 'baseline',
+                                  gap: 4,
+                                }}
+                              >
+                                <span style={{ fontWeight: 600, color: 'var(--color-text-primary)' }}>
+                                  ${(a.balance || 0).toFixed(2)}
                                 </span>
-                              )}
-                              {(a.todaySpend || 0) > 0 && (
-                                <span className="site-balance-spend">
-                                  -{(a.todaySpend || 0).toFixed(2)}
-                                </span>
-                              )}
+                                {(a.todayReward || 0) > 0 && (
+                                  <span className="site-balance-reward">
+                                    +{(a.todayReward || 0).toFixed(2)}
+                                  </span>
+                                )}
+                                {(a.todaySpend || 0) > 0 && (
+                                  <span className="site-balance-spend">
+                                    -{(a.todaySpend || 0).toFixed(2)}
+                                  </span>
+                                )}
+                              </div>
+                              {(() => {
+                                const temporaryQuota = resolveTemporaryQuotaDisplay(a);
+                                return temporaryQuota ? (
+                                  <span
+                                    className={`site-balance-temporary-quota is-${temporaryQuota.tone}`}
+                                    data-testid="account-temporary-quota"
+                                    title={temporaryQuota.title}
+                                  >
+                                    {temporaryQuota.text}
+                                  </span>
+                                ) : null;
+                              })()}
                             </div>
                           }
                         />
@@ -2805,11 +2911,19 @@ export default function Accounts({ siteId: filterSiteId }: AccountsProps = {}) {
                             <div
                               style={{
                                 display: 'flex',
-                                flexWrap: 'nowrap',
-                                alignItems: 'baseline',
-                                gap: 4,
+                                flexDirection: 'column',
+                                alignItems: 'flex-start',
+                                gap: 2,
                               }}
                             >
+                              <div
+                                style={{
+                                  display: 'flex',
+                                  flexWrap: 'nowrap',
+                                  alignItems: 'baseline',
+                                  gap: 4,
+                                }}
+                              >
                               {(() => {
                                 // sub2api 账号：显示订阅用量（套餐/已用/总额度/剩余）
                                 const sub2ApiUsage = parseSub2ApiAccountUsage(a);
@@ -2847,6 +2961,19 @@ export default function Accounts({ siteId: filterSiteId }: AccountsProps = {}) {
                                   -{(a.todaySpend || 0).toFixed(2)}
                                 </span>
                               )}
+                              </div>
+                              {(() => {
+                                const temporaryQuota = resolveTemporaryQuotaDisplay(a);
+                                return temporaryQuota ? (
+                                  <span
+                                    className={`site-balance-temporary-quota is-${temporaryQuota.tone}`}
+                                    data-testid="account-temporary-quota"
+                                    title={temporaryQuota.title}
+                                  >
+                                    {temporaryQuota.text}
+                                  </span>
+                                ) : null;
+                              })()}
                             </div>
                           </td>
                           {activeSegment === 'apikey' && (

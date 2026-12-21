@@ -1054,6 +1054,10 @@ export function isLowValueFailoverFailureClass(failureClass: ProxyFailureClass):
  * same site are unlikely to help and should be excluded for the rest of the request.
  */
 export function shouldExcludeSiteForRequestFailure(context: SiteRuntimeFailureContext = {}): boolean {
+  // Context overflow is a site×model fact: the upstream reported its context
+  // window for this model, and every channel on the same site shares that
+  // model. Retrying a sibling channel would hit the identical rejection.
+  if (isContextOverflowError(context.status ?? 0, context.errorText)) return true;
   // A 200 with an empty body is a per-CHANNEL defect — the relay answers
   // instantly with nothing — not a site-wide outage. Excluding the whole site
   // for it drops every healthy sibling channel on that site for the rest of the

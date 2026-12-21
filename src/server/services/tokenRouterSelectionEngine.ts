@@ -966,13 +966,22 @@ export function getCandidateEligibilityReasons(
   // this request is excluded. Unknown limits never exclude (fail-open —
   // the first overflow on such a site teaches the real value and the next
   // attempt skips it). 'strict' additionally drops unknown-limit sites.
+  //
+  // Safety margin: the prompt-side token count is a heuristic estimate
+  // (CJK≈1 token, ASCII≈bytes/4) and can underestimate the upstream's real
+  // tokenizer by 10–30% on large prompts. Compare against a conservative
+  // fraction of the known limit so a near-miss estimate does not route a
+  // request that will overflow. The requested output budget is exact; only
+  // the prompt side carries estimation error, but it is the dominant term
+  // when max_tokens is a large fraction of the window.
+  const CONTEXT_LIMIT_SAFETY_FACTOR = 0.90;
   const requiredContextTokens = Math.trunc(Number(options.requiredContextTokens) || 0);
   if (requiredContextTokens > 0 && config.contextAwareRouting !== 'off') {
     const knownContext = lookupSiteContextLimitForNames(candidate.site.id, [
       candidate.channel.sourceModel,
       options.requestedModel,
     ]);
-    if (knownContext && requiredContextTokens > knownContext.limit) {
+    if (knownContext && requiredContextTokens > knownContext.limit * CONTEXT_LIMIT_SAFETY_FACTOR) {
       addReason(
         'context_insufficient',
         `站点上下文 ${formatContextTokens(knownContext.limit)} < 本次需求 ${formatContextTokens(requiredContextTokens)}`,

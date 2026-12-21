@@ -53,6 +53,51 @@ describe('Accounts mobile multi-select removal', () => {
     vi.clearAllMocks();
   });
 
+  it('shows temporary quota beneath the permanent balance on mobile cards', async () => {
+    apiMock.getAccounts.mockResolvedValue([
+      {
+        id: 2,
+        siteId: 1,
+        username: '{{USERNAME_tempquota}}',
+        balance: 14.71,
+        grantRemaining: 1.84,
+        grantExpiresAt: Date.now() + 6 * 60 * 60 * 1000,
+        accessToken: 'session-temporary',
+        status: 'active',
+        credentialMode: 'session',
+        capabilities: { canCheckin: true, canRefreshBalance: true, proxyOnly: false },
+        site: {
+          id: 1,
+          name: 'Site A',
+          status: 'active',
+          platform: 'new-api',
+          quotaGrantConfig: { enabled: true },
+        },
+      },
+    ]);
+
+    let root!: WebTestRenderer;
+    try {
+      await act(async () => {
+        root = create(
+          <MemoryRouter initialEntries={['/accounts']}>
+            <ToastProvider>
+              <Accounts />
+            </ToastProvider>
+          </MemoryRouter>,
+        );
+      });
+      await flushMicrotasks();
+
+      const rendered = JSON.stringify(root.toJSON());
+      expect(rendered).toContain('account-temporary-quota');
+      expect(rendered).toContain('临时额度 $1.84');
+      expect(rendered).toContain('最近到期');
+    } finally {
+      root?.unmount();
+    }
+  });
+
   it('does not render mobile select-all or batch actions', async () => {
     let root!: WebTestRenderer;
     try {

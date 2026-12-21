@@ -112,6 +112,55 @@ describe('Accounts segmented connections view', () => {
     }
   });
 
+  it('shows the remaining temporary quota and nearest expiry below the permanent balance', async () => {
+    apiMock.getAccounts.mockResolvedValue([
+      {
+        id: 3,
+        username: '{{USERNAME_tempquota}}',
+        balance: 14.71,
+        grantRemaining: 1.84,
+        grantExpiresAt: Date.now() + 6 * 60 * 60 * 1000,
+        accessToken: 'session-token',
+        status: 'active',
+        credentialMode: 'session',
+        capabilities: { canCheckin: true, canRefreshBalance: true, proxyOnly: false },
+        site: {
+          id: 12,
+          name: 'Temporary Quota Site',
+          platform: 'new-api',
+          status: 'active',
+          url: 'https://temporary-quota.example.com',
+          quotaGrantConfig: { enabled: true },
+        },
+      },
+    ]);
+    apiMock.getSites.mockResolvedValue([
+      { id: 12, name: 'Temporary Quota Site', platform: 'new-api', status: 'active' },
+    ]);
+    apiMock.getAccountTokens.mockResolvedValue([]);
+
+    let root!: WebTestRenderer;
+    try {
+      await act(async () => {
+        root = create(
+          <MemoryRouter initialEntries={['/accounts']}>
+            <ToastProvider>
+              <Accounts />
+            </ToastProvider>
+          </MemoryRouter>,
+        );
+      });
+      await flushMicrotasks();
+
+      const quota = root.root.findByProps({ 'data-testid': 'account-temporary-quota' });
+      expect(collectText(quota)).toContain('临时额度 $1.84');
+      expect(collectText(quota)).toContain('最近到期');
+      expect(quota.props.title).toContain('最近到期');
+    } finally {
+      root?.unmount();
+    }
+  });
+
   it('uses existing-site guidance instead of asking to add a site when the segment is empty but sites exist', async () => {
     apiMock.getAccounts.mockResolvedValue([]);
     apiMock.getSites.mockResolvedValue([

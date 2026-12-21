@@ -382,6 +382,22 @@ describe('siteFailureClassification', () => {
     expect(shouldExcludeSiteForRequestFailure({ status: 400, errorText: 'invalid json' })).toBe(false);
   });
 
+  it('excludes the whole site after a context overflow (site×model fact, not per-channel)', async () => {
+    const { shouldExcludeSiteForRequestFailure } = await import('./siteFailureClassification.js');
+    // Context overflow is a site×model property: every channel on the same
+    // site shares the same model and will reject the same request. Retrying
+    // a sibling channel is wasted effort.
+    expect(shouldExcludeSiteForRequestFailure({
+      status: 400,
+      errorText: "This model's maximum context length is 524288 tokens. However, you requested 393216 output tokens and your prompt contains at least 131073 input tokens.",
+    })).toBe(true);
+    // A non-overflow 400 (e.g. validation) does NOT exclude the site.
+    expect(shouldExcludeSiteForRequestFailure({
+      status: 400,
+      errorText: 'invalid request body',
+    })).toBe(false);
+  });
+
   it('keeps sibling channels usable when one channel answers with empty content', async () => {
     const { shouldExcludeSiteForRequestFailure } = await import('./siteFailureClassification.js');
     // Empty content is a per-channel defect (the relay answers instantly with

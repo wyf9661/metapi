@@ -928,6 +928,25 @@ body.site-drag-active * {
   white-space: nowrap;
 }
 
+.site-balance-temporary-quota {
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.site-balance-temporary-quota.is-active {
+  color: var(--color-info);
+}
+
+.site-balance-temporary-quota.is-pending {
+  color: var(--color-text-muted);
+}
+
+.site-balance-temporary-quota.is-inactive {
+  color: var(--color-text-muted);
+}
+
 .sites-url-cell {
   white-space: normal !important;
 }
