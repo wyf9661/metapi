@@ -15,6 +15,7 @@ import { resolveRouteStrategy } from './tokenRouterCandidateHelpers.js';
 import { SITE_API_ENDPOINT_COOLDOWN_MS } from './siteApiEndpointService.js';
 import {
   classifyProxyFailure,
+  isEmptyContentFailureText,
   type SiteRuntimeFailureContext,
 } from './siteFailureClassification.js';
 import {
@@ -458,6 +459,15 @@ export async function recordFailure(
   const normalizedContext: SiteRuntimeFailureContext = typeof context === 'string'
     ? { modelName: context }
     : (context ?? {});
+  // Empty content ("Upstream returned empty content" / "(reasoning only)" /
+  // exhausted output budget / malformed tool call) is a request-level verdict:
+  // the upstream answered 200 but delivered no usable answer, usually because
+  // the client's output budget was too small or the model emitted only
+  // reasoning. It is NOT a site/channel defect, so it must not drag down the
+  // channel cooldown, failure count or site runtime health — otherwise routing
+  // probability collapses for a perfectly healthy site. The failed proxy-log
+  // row is still written by the caller, so the event stays observable.
+  if (isEmptyContentFailureText(normalizedContext.errorText)) return;
   const shortWindowLimitCooldownUntil = resolveShortWindowLimitCooldown(account, normalizedContext, nowMs);
   const failCount = shortWindowLimitCooldownUntil ? 0 : ((ch.failCount ?? 0) + 1);
   const routeStrategy = resolveRouteStrategy(route);
